@@ -1,0 +1,16 @@
+# Secrets and build output
+*.der
+*.pem
+developer_key*
+.env
+cloudflare-token*
+bin/
+__pycache__/
+.venv/
+server/caddy/caddy
+secrets.env
+
+# Watch app: generated settings (hold the token) and build output
+watch/gen/
+server/tools/
+menubar/build/

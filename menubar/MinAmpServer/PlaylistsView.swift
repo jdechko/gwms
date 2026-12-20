@@ -1,0 +1,97 @@
+import SwiftUI
+
+/// Choose which playlists the server offers to the watch.
+struct PlaylistsView: View {
+    let model: Model
+    @State private var checking = false
+    @State private var results: [String: Result<Drift, Error>] = [:]
+    @State private var naming = false
+    @State private var newName = ""
+
+    var body: some View {
+        Form {
+            Section {
+                if model.choices.isEmpty {
+                    Text("No playlist folders yet. Each folder in the music folder is a playlist.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(model.choices, id: \.self) { name in
+                    Toggle(isOn: Binding(
+                        get: { model.picked.contains { $0.caseInsensitiveCompare(name) == .orderedSame } },
+                        set: { on in Task { await model.setPicked(name, on) } })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                            Text(detail(name)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(model.busy)
+                }
+                Button("New Playlist…") {
+                    newName = ""
+                    naming = true
+                }
+                .disabled(model.busy)
+            } header: {
+                Text("Offered to the watch")
+            } footer: {
+                if let err = model.musicError {
+                    Text("Couldn't read Apple Music: \(err)").foregroundStyle(.red)
+                }
+            }
+            Section {
+                Button(checking ? "Checking…" : "Check All for Drift") { Task { await checkAll() } }
+                    .disabled(checking || pickedMusic.isEmpty)
+                ForEach(pickedMusic, id: \.self) { name in
+                    if let r = results[name] {
+                        LabeledContent(name) {
+                            switch r {
+                            case .success(let d):
+                                Text("\(d.missing.count) missing, \(d.removed.count) removed")
+                            case .failure(let e):
+                                Text(e.localizedDescription).foregroundStyle(.red)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Drift check")
+            } footer: {
+                Text("Songs no longer in the Apple Music playlist go to the Trash.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .alert("New Playlist", isPresented: $naming) {
+            TextField("Name", text: $newName)
+            Button("Create") {
+                let name = newName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { Task { await model.newPlaylist(name) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var pickedMusic: [String] { model.picked.filter { model.isMusicPlaylist($0) } }
+
+    private func detail(_ name: String) -> String {
+        var parts = [model.isMusicPlaylist(name) ? "Apple Music" : "Folder only"]
+        if let f = model.folder(name) {
+            parts.append("\(f.tracks) in folder")
+            if f.onWatch > 0 { parts.append("\(f.onWatch) on watch") }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func checkAll() async {
+        checking = true
+        defer { checking = false }
+        for name in pickedMusic {
+            do {
+                results[name] = .success(try await Ctl.run(Drift.self, "drift", name, "--remove"))
+            } catch {
+                results[name] = .failure(error)
+            }
+        }
+        await model.refresh()
+    }
+}

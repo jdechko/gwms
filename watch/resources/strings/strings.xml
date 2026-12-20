@@ -1,0 +1,6 @@
+<strings>
+    <string id="AppName">MinAmp</string>
+    <string id="ServerUrlTitle">Server URL</string>
+    <string id="TokenTitle">Token</string>
+    <string id="PlaylistsTitle">Playlists (comma-separated, empty for all)</string>
+</strings>

@@ -1,0 +1,11 @@
+<settings>
+    <setting propertyKey="@Properties.serverUrl" title="@Strings.ServerUrlTitle">
+        <settingConfig type="url" />
+    </setting>
+    <setting propertyKey="@Properties.token" title="@Strings.TokenTitle">
+        <settingConfig type="password" />
+    </setting>
+    <setting propertyKey="@Properties.playlists" title="@Strings.PlaylistsTitle">
+        <settingConfig type="alphaNumeric" />
+    </setting>
+</settings>

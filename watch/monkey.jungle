@@ -1,0 +1,3 @@
+project.manifest = manifest.xml
+# gen/ holds properties.xml, written by build.sh from your local secrets (not in git).
+base.resourcePath = resources;gen

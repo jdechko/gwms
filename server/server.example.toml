@@ -1,0 +1,28 @@
+# Copy to ~/.config/minamp/server.toml. Nothing in this file is secret:
+# the token is read from MINAMP_TOKEN (see secrets.env.example).
+
+# One folder per playlist: <music_root>/<Playlist>/*.mp3 and *.m4a
+music_root = "~/Music/MinAmp"
+
+# Playlists (folder names) offered to the watch. Leave it out to offer every folder.
+# The music folder's own name stands for the songs directly inside it.
+# The menu bar app edits this list.
+# playlists = ["Workout"]
+
+# Local port; Caddy forwards HTTPS to it. Keep MINAMP_PORT in secrets.env the same.
+port = 8765
+
+# Re-encode songs for the watch: smaller files sync faster and take less storage.
+# Your music folder is never changed; encoded copies live in the cache.
+#   auto           AAC at 80 kbps, with Apple's encoder (comes with macOS)
+#   original       no re-encoding
+#   aac:<kbps>     e.g. aac:96
+#   flame:<kbps>   e.g. flame:80        lame-vbr:<0-9>   e.g. lame-vbr:5     lame-cbr:<kbps>
+encode = "auto"
+# flame_path = ""   # default: tools/flame (install.sh --with-flame), else "flame" on PATH
+# lame_path = ""    # default: "lame" in /opt/homebrew/bin, /usr/local/bin or on PATH
+
+# Optional overrides (these are the defaults):
+# cache_dir  = "~/Library/Caches/minamp"
+# log_dir    = "~/Library/Logs/minamp"
+# state_file = "~/Library/Application Support/minamp/watch-state.json"

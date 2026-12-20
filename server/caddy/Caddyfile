@@ -1,0 +1,17 @@
+# HTTPS in front of MinAmp Server.
+# Certificate: Let's Encrypt through the Cloudflare DNS-01 challenge, renewed automatically.
+# Nothing here is secret: the domain, port and Cloudflare token come from the environment
+# (see secrets.env.example).
+{
+	log {
+		level WARN
+	}
+}
+
+{$MINAMP_DOMAIN} {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+	reverse_proxy 127.0.0.1:{$MINAMP_PORT:8765}
+}

@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MinAmp">
+<title>MinAmp Server</title>
+<style>
+  :root {
+    --bg: #f2f2f7; --card: #fff; --text: #1c1c1e; --muted: #6e6e73; --line: #d8d8dc;
+    --accent: #0a7cff; --good: #1f9d55; --bad: #d1242f; --warn-bg: #fff4d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000; --card: #1c1c1e; --text: #f2f2f7; --muted: #98989f; --line: #38383a;
+      --accent: #3d9bff; --good: #33c26b; --bad: #ff5a5f; --warn-bg: #3a2f10;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: env(safe-area-inset-top) 0 calc(64px + env(safe-area-inset-bottom));
+  }
+  header { padding: 16px 16px 4px; display: flex; align-items: center; gap: 8px; }
+  header h1 { font-size: 28px; margin: 0; flex: 1; }
+  .back { color: var(--accent); background: none; border: 0; font-size: 17px; padding: 0; }
+  section { margin: 16px; }
+  .label { color: var(--muted); font-size: 13px; text-transform: uppercase; margin: 0 4px 6px; }
+  .card { background: var(--card); border-radius: 12px; overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; min-height: 48px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .main { flex: 1; min-width: 0; }
+  .row .sub { color: var(--muted); font-size: 13px; }
+  .row.link { cursor: pointer; }
+  .row.link::after { content: "›"; color: var(--muted); font-size: 22px; }
+  .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note { color: var(--muted); font-size: 13px; margin: 6px 4px 0; }
+  button.btn {
+    font: inherit; border: 0; border-radius: 10px; padding: 10px 14px;
+    background: var(--accent); color: #fff; font-weight: 600;
+  }
+  button.btn.secondary { background: var(--line); color: var(--text); }
+  button.btn.small { padding: 6px 10px; font-size: 14px; }
+  button:disabled { opacity: .5; }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  select, input[type=password] {
+    font: inherit; width: 100%; padding: 10px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+  }
+  .switch { position: relative; width: 51px; height: 31px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span {
+    position: absolute; inset: 0; background: var(--line); border-radius: 31px; transition: .2s;
+  }
+  .switch span::before {
+    content: ""; position: absolute; width: 27px; height: 27px; left: 2px; top: 2px;
+    background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.3);
+  }
+  .switch input:checked + span { background: var(--good); }
+  .switch input:checked + span::before { transform: translateX(20px); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  .on { background: var(--good); } .off { background: var(--line); }
+  .marks { display: flex; gap: 10px; font-size: 13px; color: var(--muted); flex: none; }
+  .marks b { color: var(--good); font-weight: 600; }
+  .error {
+    margin: 12px 16px 0; padding: 10px 12px; border-radius: 10px;
+    background: var(--bad); color: #fff;
+  }
+  .busy { margin: 12px 16px 0; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg); }
+  nav {
+    position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--card);
+    border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom);
+  }
+  nav button {
+    flex: 1; border: 0; background: none; font: inherit; font-size: 13px; padding: 12px 0;
+    color: var(--muted);
+  }
+  nav button.active { color: var(--accent); font-weight: 600; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <button class="back hidden" id="back">‹ Playlists</button>
+  <h1 id="title">MinAmp</h1>
+</header>
+<div id="error" class="error hidden"></div>
+<div id="busy" class="busy hidden"></div>
+<main id="view"></main>
+<nav id="nav" class="hidden">
+  <button data-tab="playlists" class="active">Playlists</button>
+  <button data-tab="server">Server</button>
+</nav>
+
+<script>
+"use strict";
+const state = { tab: "playlists", playlist: null, status: null, encoders: null, tracks: {}, drift: {} };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "X-MinAmp": "1" },
+  };
+  let r;
+  try {
+    r = await fetch(path, { credentials: "same-origin", ...opts });
+  } catch (e) {
+    throw new Error("Server unreachable. Are you on your home Wi-Fi?");
+  }
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== "/web/login") { showLogin(); throw new Error(""); }
+  if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+  return data;
+}
+
+function showError(e) {
+  const box = $("error");
+  if (e && e.message) { box.textContent = e.message; box.classList.remove("hidden"); }
+  else box.classList.add("hidden");
+}
+
+function setBusy(text) {
+  const box = $("busy");
+  box.textContent = text || "";
+  box.classList.toggle("hidden", !text);
+}
+
+// --- sign in ---------------------------------------------------------------
+function showLogin() {
+  $("nav").classList.add("hidden");
+  $("back").classList.add("hidden");
+  $("title").textContent = "MinAmp";
+  $("view").innerHTML = `
+    <section>
+      <div class="label">Sign in</div>
+      <form id="login" class="card" style="padding:14px">
+        <input type="password" id="password" autocomplete="current-password" placeholder="Web password">
+        <div class="buttons"><button class="btn" type="submit">Sign In</button></div>
+      </form>
+    </section>`;
+  $("login").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await api("/web/login", { password: $("password").value });
+      showError(null);
+      start();
+    } catch (e) { showError(e); }
+  };
+}
+
+// --- loading ------------------------------------------------------------------
+async function refreshStatus() {
+  state.status = await api("/web/api/status");
+}
+
+async function start() {
+  try {
+    await refreshStatus();
+    $("nav").classList.remove("hidden");
+    render();
+    state.encoders = (await api("/web/api/encoders")).encoders;
+    if (state.tab === "server") render();
+  } catch (e) { showError(e); }
+}
+
+// After a change the server restarts; wait until it answers again.
+async function waitForRestart(message) {
+  setBusy(message);
+  await new Promise((r) => setTimeout(r, 2500));
+  for (let i = 0; i < 20; i++) {
+    try { await refreshStatus(); setBusy(null); render(); return; }
+    catch (e) { await new Promise((r) => setTimeout(r, 1000)); }
+  }
+  setBusy(null);
+  showError(new Error("The server hasn't come back. Check it on the Mac."));
+}
+
+// --- views ----------------------------------------------------------------
+function render() {
+  document.querySelectorAll("nav button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tab === state.tab));
+  const inPlaylist = state.tab === "playlists" && state.playlist;
+  $("back").classList.toggle("hidden", !inPlaylist);
+  if (inPlaylist) return renderPlaylist(state.playlist);
+  $("title").textContent = state.tab === "server" ? "Server" : "Playlists";
+  return state.tab === "server" ? renderServer() : renderPlaylists();
+}
+
+function picked() {
+  const s = state.status;
+  return s.playlists ?? s.folders.map((f) => f.name);
+}
+
+function isPicked(name) {
+  return picked().some((p) => p.toLowerCase() === name.toLowerCase());
+}
+
+function renderPlaylists() {
+  const s = state.status;
+  const rows = s.folders.map((f, i) => `
+    <div class="row">
+      <div class="main link" data-open="${i}">
+        <div class="ellipsis">${esc(f.name)}</div>
+        <div class="sub">${f.tracks} in folder${f.onWatch ? ` · ${f.onWatch} on watch` : ""}</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-pick="${i}" ${isPicked(f.name) ? "checked" : ""}><span></span></label>
+    </div>`).join("");
+  $("view").innerHTML = `
+    <section>
+      <div class="label">Offered to the watch</div>
+      <div class="card">${rows || '<div class="row sub">No playlist folders yet. Each folder in the music folder is a playlist.</div>'}</div>
+    </section>
+    <section style="margin-top:-6px">
+      <div class="buttons"><button class="btn secondary" id="newpl">New Playlist</button></div>
+    </section>
+    <section>
+      <div class="label">Watch</div>
+      <div class="card"><div class="row"><div class="main">Last sync report</div><div class="sub">${reportText(s.watch)}</div></div></div>
+    </section>`;
+  $("newpl").onclick = async () => {
+    const name = (prompt("Name for the new playlist:") || "").trim();
+    if (!name) return;
+    try {
+      const out = await api("/web/api/new-playlist", { name });
+      showError(null);
+      if (out.restarted) await waitForRestart("Saving… the server is restarting.");
+      else { await refreshStatus(); render(); }
+    } catch (e) { showError(e); }
+  };
+  document.querySelectorAll("[data-open]").forEach((el) => el.onclick = () => {
+    state.playlist = s.folders[+el.dataset.open].name;
+    render();
+  });
+  document.querySelectorAll("[data-pick]").forEach((el) => el.onchange = async () => {
+    const name = s.folders[+el.dataset.pick].name;
+    const names = picked().filter((p) => p.toLowerCase() !== name.toLowerCase());
+    if (el.checked) names.push(name);
+    try {
+      await api("/web/api/playlists", { names });
+      showError(null);
+      await waitForRestart("Saving… the server is restarting.");
+    } catch (e) { showError(e); el.checked = !el.checked; }
+  });
+}
+
+function reportText(w) {
+  if (!w || !(w.receivedAt || w.syncedAt)) return "None yet";
+  const d = new Date(w.receivedAt || w.syncedAt);
+  return esc(d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) + (w.result ? `, ${w.result}` : ""));
+}
+
+async function renderPlaylist(name) {
+  $("title").textContent = name;
+  const t = state.tracks[name];
+  if (!t) {
+    $("view").innerHTML = `<section><div class="note">Loading…</div></section>`;
+    try {
+      state.tracks[name] = await api("/web/api/tracks?name=" + encodeURIComponent(name));
+      showError(null);
+    } catch (e) { showError(e); return; }
+    if (state.playlist === name) renderPlaylist(name);
+    return;
+  }
+  const inFolder = t.songs.filter((s) => s.inFolder).length;
+  const onWatch = t.songs.filter((s) => s.onWatch).length;
+  const inMusic = t.songs.filter((s) => s.inMusic === true).length;
+  const summary = (t.musicPlaylist ? `${inMusic} in Apple Music · ` : "Folder only · ") +
+    `${inFolder} in folder · ${onWatch} on watch` +
+    (t.otherOnWatch ? ` · ${t.otherOnWatch} old copies on watch until it syncs` : "");
+  const d = state.drift[name];
+  let driftHtml = "";
+  if (d) {
+    const removed = d.removed.length
+      ? `<div class="row"><div class="main"><div>Moved to the Trash</div><div class="sub">${d.removed.map((p) => esc(p.split("/").pop())).join(", ")}</div></div></div>` : "";
+    const missing = d.missing.map((m, i) => `
+      <div class="row">
+        <div class="main"><div class="ellipsis">${esc(m.title)}</div><div class="sub ellipsis">${esc(m.artist)}</div></div>
+        ${m.canGet ? `<button class="btn small" data-get="${i}">Get</button>` : ""}
+      </div>`).join("");
+    driftHtml = `
+      <section>
+        <div class="label">Drift check</div>
+        <div class="card">
+          ${removed}
+          ${d.missing.length ? `<div class="row"><div class="main"><b>Missing from the folder: ${d.missing.length}</b></div>
+            <button class="btn small secondary" id="copy">Copy List</button></div>${missing}`
+            : `<div class="row">Nothing missing.</div>`}
+        </div>
+        ${d.missing.some((m) => m.canGet) ? `<div class="note">Get copies the Music app's own file on the Mac.</div>` : ""}
+      </section>`;
+  }
+  const songs = t.songs.map((s) => `
+    <div class="row">
+      <div class="main"><div class="ellipsis">${esc(s.title)}</div><div class="sub ellipsis">${esc(s.artist)}</div></div>
+      <div class="marks">
+        ${s.inMusic === null ? "" : `<span>${s.inMusic ? "<b>✓</b>" : "–"} Music</span>`}
+        <span>${s.inFolder ? "<b>✓</b>" : "–"} Folder</span>
+        <span>${s.onWatch ? "<b>✓</b>" : "–"} Watch</span>
+      </div>
+    </div>`).join("");
+  $("view").innerHTML = `
+    <section>
+      <div class="note" style="margin-top:0">${esc(summary)}</div>
+      <div class="note">Watch report: ${reportText(t.watch)}</div>
+      <div class="buttons">
+        <button class="btn secondary" id="reload">Reload</button>
+        <button class="btn secondary" id="add">Add Songs</button>
+        <input type="file" id="files" multiple accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a" class="hidden">
+        ${t.musicPlaylist ? `<button class="btn" id="drift">Check Drift</button>` : ""}
+      </div>
+      ${t.musicPlaylist ? `<div class="note">Songs no longer in the Apple Music playlist go to the Trash.</div>` : ""}
+    </section>
+    ${driftHtml}
+    <section>
+      <div class="label">Songs</div>
+      <div class="card">${songs || '<div class="row sub">No songs.</div>'}</div>
+    </section>`;
+  $("reload").onclick = async () => {
+    delete state.tracks[name];
+    try { await refreshStatus(); } catch (e) {}
+    renderPlaylist(name);
+  };
+  $("add").onclick = () => $("files").click();
+  $("files").onchange = async (ev) => {
+    const files = [...ev.target.files];
+    let added = 0;
+    const failed = [];
+    for (let i = 0; i < files.length; i++) {
+      setBusy(`Uploading ${i + 1} of ${files.length}: ${files[i].name}`);
+      try {
+        const q = new URLSearchParams({ name, filename: files[i].name });
+        const r = await fetch("/web/api/upload?" + q, {
+          method: "POST", body: files[i], credentials: "same-origin",
+          headers: { "Content-Type": "application/octet-stream", "X-MinAmp": "1" },
+        });
+        const data = await r.json().catch(() => ({}));
+        if (r.status === 401) { setBusy(null); showLogin(); return; }
+        if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+        added++;
+      } catch (e) { failed.push(e.message === "Failed to fetch" ? `${files[i].name}: upload failed` : e.message); }
+    }
+    setBusy(null);
+    showError(failed.length ? new Error(failed.join("; ")) : null);
+    delete state.tracks[name];
+    try { await refreshStatus(); } catch (e) {}
+    renderPlaylist(name);
+  };
+  if ($("drift")) $("drift").onclick = async () => {
+    $("drift").disabled = true;
+    setBusy("Checking drift…");
+    try {
+      state.drift[name] = await api("/web/api/drift", { name });
+      delete state.tracks[name];
+      showError(null);
+    } catch (e) { showError(e); }
+    setBusy(null);
+    renderPlaylist(name);
+  };
+  if ($("copy")) $("copy").onclick = async () => {
+    const text = d.missing.map((m) => `${m.artist} - ${m.title}`).join("\n");
+    try { await navigator.clipboard.writeText(text); $("copy").textContent = "Copied"; }
+    catch (e) { showError(new Error("Couldn't copy to the clipboard.")); }
+  };
+  document.querySelectorAll("[data-get]").forEach((el) => el.onclick = async () => {
+    const m = d.missing[+el.dataset.get];
+    el.disabled = true;
+    el.textContent = "Getting…";
+    try {
+      await api("/web/api/get-song", { name, id: m.id });
+      d.missing = d.missing.filter((x) => x.id !== m.id);
+      delete state.tracks[name];
+      showError(null);
+    } catch (e) { showError(new Error(`${m.title}: ${e.message}`)); el.disabled = false; el.textContent = "Get"; return; }
+    renderPlaylist(name);
+  });
+}
+
+function renderServer() {
+  const s = state.status;
+  const agent = (a) => `<span class="dot ${a.running ? "on" : "off"}"></span>${a.running ? "Running" : a.loaded ? "Not running" : "Stopped"}`;
+  const encs = (state.encoders || []).filter((e) => e.available || e.value === s.encode);
+  const options = encs.map((e) => `<option value="${esc(e.value)}" ${e.value === s.encode ? "selected" : ""}>${esc(e.label)}</option>`).join("");
+  $("view").innerHTML = `
+    <section>
+      <div class="label">Server</div>
+      <div class="card">
+        <div class="row"><div class="main">Music server</div><div>${agent(s.server)}</div></div>
+        <div class="row"><div class="main">HTTPS proxy</div><div>${agent(s.caddy)}</div></div>
+        <div class="row"><div class="main"><div>Music folder</div><div class="sub ellipsis">${esc(s.musicRoot)}</div></div></div>
+      </div>
+      <div class="buttons"><button class="btn secondary" id="restart">Restart Server</button></div>
+      <div class="note">Start, stop and the music folder are in the menu bar app on the Mac.</div>
+    </section>
+    <section>
+      <div class="label">Encoding</div>
+      <select id="encode" ${encs.length ? "" : "disabled"}>${options || `<option>${esc(s.encode)}</option>`}</select>
+      ${s.encodeError ? `<div class="note" style="color:var(--bad)">${esc(s.encodeError)}</div>` : ""}
+      <div class="note">Changing this copies every song to the watch again.</div>
+    </section>
+    <section>
+      <div class="label">Watch</div>
+      <div class="card"><div class="row"><div class="main">Last sync report</div><div class="sub">${reportText(s.watch)}</div></div></div>
+    </section>
+    <section>
+      <div class="buttons"><button class="btn secondary" id="logout">Sign Out</button></div>
+    </section>`;
+  $("restart").onclick = async () => {
+    try { await api("/web/api/restart", {}); await waitForRestart("Restarting the server…"); }
+    catch (e) { showError(e); }
+  };
+  $("encode").onchange = async (ev) => {
+    try {
+      await api("/web/api/encode", { value: ev.target.value });
+      state.tracks = {};
+      showError(null);
+      await waitForRestart("Saving… the server is restarting.");
+    } catch (e) { showError(e); render(); }
+  };
+  $("logout").onclick = async () => {
+    try { await api("/web/logout", {}); } catch (e) {}
+    showLogin();
+  };
+}
+
+document.querySelectorAll("nav button").forEach((b) => b.onclick = async () => {
+  state.tab = b.dataset.tab;
+  state.playlist = null;
+  showError(null);
+  try { await refreshStatus(); } catch (e) { showError(e); }
+  render();
+});
+$("back").onclick = () => { state.playlist = null; render(); };
+start();
+</script>
+</body>
+</html>

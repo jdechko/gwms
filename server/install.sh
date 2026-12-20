@@ -1,0 +1,75 @@
+#!/bin/zsh
+# Installs MinAmp Server and Caddy as launchd agents that start at login.
+# Safe to run again: it rebuilds what is missing and reloads both agents.
+#   ./install.sh --with-flame   also builds the FLAME mp3 encoder (optional; see README: Encoding)
+set -euo pipefail
+SERVER_DIR="${0:A:h}"
+CONF_DIR="$HOME/.config/minamp"
+LOG_DIR="$HOME/Library/Logs/minamp"
+AGENTS="$HOME/Library/LaunchAgents"
+LABELS=(local.minamp.server local.minamp.caddy)
+
+say() { print -- "==> $*"; }
+
+# 1. Python environment
+if [[ ! -x "$SERVER_DIR/.venv/bin/python" ]]; then
+  say "Creating Python environment"
+  python3 -m venv "$SERVER_DIR/.venv"
+fi
+"$SERVER_DIR/.venv/bin/pip" install -q -r "$SERVER_DIR/requirements.txt"
+
+# 2. Caddy with the Cloudflare DNS module
+if [[ ! -x "$SERVER_DIR/caddy/caddy" ]]; then
+  command -v go >/dev/null || { print "Go is needed to build Caddy: brew install go"; exit 1; }
+  say "Building Caddy with the Cloudflare DNS module"
+  tmp=$(mktemp -d)
+  GOBIN="$tmp" go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+  "$tmp/xcaddy" build --with github.com/caddy-dns/cloudflare --output "$SERVER_DIR/caddy/caddy"
+  rm -rf "$tmp"
+fi
+
+# 2b. FLAME on request. The default encoding (AAC) needs nothing installed.
+if [[ ${1:-} == --with-flame && ! -x "$SERVER_DIR/tools/flame" ]]; then
+  say "Building FLAME (github.com/marcoarment/flame)"
+  tmp=$(mktemp -d)
+  git clone -q --depth 1 https://github.com/marcoarment/flame.git "$tmp/flame"
+  (cd "$tmp/flame/lame" && sh configure --disable-shared --enable-static >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null)
+  mkdir -p "$SERVER_DIR/tools"
+  cp "$tmp/flame/lame/frontend/lame" "$SERVER_DIR/tools/flame"
+  rm -rf "$tmp"
+fi
+
+# 3. Config and secrets (outside the repository)
+mkdir -p "$CONF_DIR" "$LOG_DIR"
+chmod 700 "$CONF_DIR"
+if [[ ! -f "$CONF_DIR/server.toml" ]]; then
+  cp "$SERVER_DIR/server.example.toml" "$CONF_DIR/server.toml"
+  say "Created $CONF_DIR/server.toml"
+fi
+if [[ ! -f "$CONF_DIR/secrets.env" ]]; then
+  sed "s/^MINAMP_TOKEN=.*/MINAMP_TOKEN=$(openssl rand -hex 32)/" "$SERVER_DIR/secrets.env.example" > "$CONF_DIR/secrets.env"
+  chmod 600 "$CONF_DIR/secrets.env"
+  say "Created $CONF_DIR/secrets.env with a new token. Set MINAMP_DOMAIN and CF_API_TOKEN in it, then run this again."
+  exit 0
+fi
+chmod 600 "$CONF_DIR/secrets.env"
+(set -a; source "$CONF_DIR/secrets.env"
+ [[ -n "${CF_API_TOKEN:-}" && -n "${MINAMP_DOMAIN:-}" && "$MINAMP_DOMAIN" != music.example.com ]]) \
+  || { print "Set MINAMP_DOMAIN and CF_API_TOKEN in $CONF_DIR/secrets.env first."; exit 1; }
+
+# 4. Music folder
+music_root=$("$SERVER_DIR/.venv/bin/python" -c "import sys; sys.path.insert(0, '$SERVER_DIR')
+from minamp import config; print(config.load(require_token=False).music_root)")
+mkdir -p "$music_root"
+
+# 5. launchd agents
+mkdir -p "$AGENTS"
+for label in $LABELS; do
+  name=${label#local.minamp.}
+  sed -e "s|__SERVER_DIR__|$SERVER_DIR|g" -e "s|__LOG_DIR__|$LOG_DIR|g" \
+    "$SERVER_DIR/launchd/$name.plist" > "$AGENTS/$label.plist"
+  launchctl bootout "gui/$UID/$label" 2>/dev/null || true
+  launchctl bootstrap "gui/$UID" "$AGENTS/$label.plist"
+  say "Started $label"
+done
+say "Done. Music folder: $music_root  Logs: $LOG_DIR"
