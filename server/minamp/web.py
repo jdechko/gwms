@@ -5,8 +5,9 @@ signed cookie for 90 days. The cookie is HMAC-signed with a key derived from the
 it survives restarts and changing the password signs every phone out. Wrong passwords count
 toward the same kind of lockout as wrong tokens.
 
-Every action calls the same functions as the control tool (minamp/ctl.py). Changes that need
-a restart answer first and restart the server a second later; the page waits for it to return.
+Every action calls the same functions as the control tool (minamp/ctl.py). Settings changes
+are written to server.toml, which the server applies by itself within seconds. Only the
+Restart button restarts it: the reply goes out first and the page waits for the server.
 """
 import hashlib
 import hmac
@@ -115,7 +116,7 @@ def handle(h, cfg_path: Path, auth: WebAuth):
         if h.headers.get("X-MinAmp") != "1":
             return reply(403, {"error": "missing header"})
         length = int(h.headers.get("Content-Length", "0") or 0)
-        if length > MAX_BODY:
+        if length < 0 or length > MAX_BODY:
             return reply(413, {"error": "body too large"})
         try:
             body = json.loads(h.rfile.read(length) or b"{}") if length else {}
@@ -151,25 +152,19 @@ def handle(h, cfg_path: Path, auth: WebAuth):
         elif h.command == "GET" and path == "/web/api/tracks":
             out = ctl.tracks(cfg, _name(q.get("name")))
         elif h.command == "POST" and path == "/web/api/drift":
-            out = ctl.run_drift(cfg, _name(body.get("name")), remove=True)
+            # Without "remove" this only reports; the page asks before moving files.
+            out = ctl.run_drift(cfg, _name(body.get("name")), remove=body.get("remove") is True)
         elif h.command == "POST" and path == "/web/api/get-song":
             out = ctl.get_song(cfg, _name(body.get("name")), _song_id(body.get("id")))
         elif h.command == "POST" and path == "/web/api/playlists":
             names = body.get("names")
             if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
                 return reply(400, {"error": "names must be a list"})
-            out = ctl.set_playlists(cfg_path, names, offer_all=False, restart=False)
-            restart_soon()
-            out["restarted"] = True
+            out = ctl.set_playlists(cfg_path, names, offer_all=False)
         elif h.command == "POST" and path == "/web/api/encode":
-            out = ctl.set_encode(cfg_path, str(body.get("value", "")), restart=False)
-            restart_soon()
-            out["restarted"] = True
+            out = ctl.set_encode(cfg_path, str(body.get("value", "")))
         elif h.command == "POST" and path == "/web/api/new-playlist":
-            out = ctl.new_playlist(cfg_path, str(body.get("name", "")), restart=False)
-            if out["needsRestart"]:
-                restart_soon()
-                out["restarted"] = True
+            out = ctl.new_playlist(cfg_path, str(body.get("name", "")))
         elif h.command == "POST" and path == "/web/api/restart":
             restart_soon()
             out = {"restarted": True}

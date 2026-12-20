@@ -77,12 +77,15 @@ AAC 80 was picked by ear over FLAME 96, LAME VBR 96 and FLAME 80 on open-ear hea
 
 How it behaves:
 
-- Encoding runs in the background after the server starts or a song is added. A song appears to the watch only once its copy is ready, so a sync during encoding gets the rest next time.
+- Encoding runs in the background, a few songs at a time, after the server starts or a song is added. A new song appears to the watch once its copy is ready.
+- While songs are still encoding, the watch deletes nothing; a later sync catches up.
+- After a settings change, each song keeps its old copy until the new one is ready, so the watch swaps copies without a gap.
+- A song that fails to encode is served as the original file, and the log names it.
 - An mp3 or m4a that is already within 32 kbps of the target is served as it is.
 - Changing the setting gives every song a new ID, so the next sync replaces the copies on the watch. Unused copies are deleted from the cache.
 - Tags are copied to the encoded file. Cover art still comes from the original.
 
-Restart the server after changing the setting. Its log names the encoder it chose.
+The server applies a change to `encode`, `music_root` or `playlists` in `server.toml` by itself within a few seconds, without a restart, so a sync in progress isn't cut off. Its log names the encoder it chose.
 
 ## Everyday use
 
@@ -108,9 +111,9 @@ Restart the server after changing the setting. Its log names the encoder it chos
 scripts/minamp status                     # server, settings, folders, last watch report
 scripts/minamp server restart             # also start, stop (music server and Caddy, through launchd)
 scripts/minamp tracks Workout             # each song: in Apple Music, in the folder, on the watch
-scripts/minamp drift Workout --remove     # the drift check for the playlist's own folder
+scripts/minamp drift Workout             # the drift check for the playlist's own folder; --remove trashes the extras
 scripts/minamp set-playlists Workout Chill   # or --all; creates missing folders
-scripts/minamp set-encode flame:80        # also set-folder PATH; both restart a running server
+scripts/minamp set-encode flame:80        # also set-folder PATH; a running server applies them within seconds
 scripts/minamp new-playlist Running       # makes the folder and offers it to the watch
 scripts/minamp add-files Running ~/Desktop/*.mp3   # copies MP3 and M4A files in
 ```

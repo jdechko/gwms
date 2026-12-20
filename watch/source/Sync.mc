@@ -44,6 +44,9 @@ class MinAmpSync extends Communications.SyncDelegate {
     private var _artQueue as Array<Array> = [] as Array<Array>;        // [art ID, a track ID with that cover]
     private var _artIdx as Number = 0;
     private var _error as String? = null;
+    private var _encoding as Number = 0;            // songs the server hasn't listed yet (still encoding)
+    private var _version as String? = null;         // listing version of the playlist being read
+    private var _restarts as Number = 0;
 
     function initialize() {
         SyncDelegate.initialize();
@@ -82,6 +85,8 @@ class MinAmpSync extends Communications.SyncDelegate {
             return;
         }
         var all = (data as Dictionary)["playlists"] as Array<Dictionary>;
+        var enc = (data as Dictionary)["encoding"];
+        _encoding = enc instanceof Number ? enc : 0;
         var wanted = Store.wantedPlaylists();
         for (var i = 0; i < all.size(); i++) {
             var name = all[i]["name"] as String;
@@ -110,6 +115,24 @@ class MinAmpSync extends Communications.SyncDelegate {
             return;
         }
         var pid = _lists[_listIdx]["id"] as String;
+        // A playlist that changes between pages would skip or repeat tracks: read everything again.
+        var version = (data as Dictionary)["version"];
+        if (_version != null && version instanceof String && !version.equals(_version)) {
+            _restarts++;
+            if (_restarts > 3) {
+                finish("Music changed during the sync; sync again", true);
+                return;
+            }
+            log("listing changed, rereading");
+            _listIdx = 0;
+            _listIds = [] as Array<String>;
+            _wanted = [] as Array<String>;
+            _info = {} as Dictionary<String, Array>;
+            _version = null;
+            getPage(0);
+            return;
+        }
+        _version = version instanceof String ? version : null;
         var tracks = (data as Dictionary)["tracks"] as Array<Dictionary>;
         var ids = _listIds;
         for (var i = 0; i < tracks.size(); i++) {
@@ -128,6 +151,7 @@ class MinAmpSync extends Communications.SyncDelegate {
         }
         Application.Storage.setValue("p:" + pid, ids);
         _listIds = [] as Array<String>;
+        _version = null;
         _listIdx++;
         if (_listIdx < _lists.size()) {
             getPage(0);
@@ -155,7 +179,9 @@ class MinAmpSync extends Communications.SyncDelegate {
         var keep = [] as Array<String>;
         for (var i = 0; i < have.size(); i++) {
             var id = have[i];
-            if (_info.hasKey(id)) {
+            if (_info.hasKey(id) || _encoding > 0) {
+                // While the Mac is still encoding, a song missing from the list may only be
+                // waiting for its copy, so nothing is deleted until a later sync.
                 keep.add(id);
             } else {
                 deleteTrack(id);
@@ -179,7 +205,8 @@ class MinAmpSync extends Communications.SyncDelegate {
                 _skipped++;
             }
         }
-        log("plan: " + _queue.size() + " to download, " + _removed + " removed, " + _skipped + " skipped, free " + free);
+        log("plan: " + _queue.size() + " to download, " + _removed + " removed, " + _skipped + " skipped, free " + free +
+            (_encoding > 0 ? ", " + _encoding + " still encoding" : ""));
         downloadNext();
     }
 

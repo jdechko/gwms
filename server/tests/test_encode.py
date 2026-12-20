@@ -2,12 +2,15 @@
 import shutil
 import stat
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
 import mutagen
 
 from minamp import encode
+from minamp import library as library_mod
 from minamp.library import Library, MAIN_PLAYLIST_ID
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -151,16 +154,81 @@ class LibraryEncodeTest(unittest.TestCase):
         files = {Path(lib.track(t["id"])["file"]).name for t in lib.tracks(MAIN_PLAYLIST_ID)}
         self.assertIn("one.mp3", files)                          # small mp3 still served as is
 
-    def test_failed_encode_is_not_listed(self):
+    def test_failed_encode_serves_the_original(self):
         class Broken(CopyEncoder):
             def encode(self, src, dst):
                 raise encode.EncodeError("boom")
         lib = Library(self.root, self.cache, min_interval=0, encoder=Broken())
         lib.wait_for_encoding()
-        self.assertEqual(lib.tracks(MAIN_PLAYLIST_ID), [])
+        tracks = lib.tracks(MAIN_PLAYLIST_ID)
+        self.assertEqual([t["format"] for t in tracks], ["m4a"])
+        self.assertEqual(lib.track(tracks[0]["id"])["file"], str(self.root / "two.m4a"))
+        self.assertEqual((lib.failed, lib.pending), (1, 0))
+
+    def test_older_copy_stands_in_while_encoding(self):
+        a = Library(self.root, self.cache, min_interval=0, encoder=CopyEncoder("enc-a"))
+        a.wait_for_encoding()
+        id_a = a.tracks(MAIN_PLAYLIST_ID)[0]["id"]
+
+        release = threading.Event()
+        class Slow(CopyEncoder):
+            def encode(self, src, dst):
+                release.wait(10)
+                super().encode(src, dst)
+        b = Library(self.root, self.cache, min_interval=0, encoder=Slow("enc-b"))
+        b.refresh(force=True)
+        # The new copy isn't ready: the song stays listed with its old copy, so the watch keeps it.
+        self.assertEqual([t["id"] for t in b.tracks(MAIN_PLAYLIST_ID)], [id_a])
+        self.assertEqual(b.pending, 0)
+        release.set()
+        b.wait_for_encoding()
+        id_b = b.tracks(MAIN_PLAYLIST_ID)[0]["id"]
+        self.assertNotEqual(id_b, id_a)
+        self.assertEqual([f.name.split("-", 1)[1] for f in (self.cache / "encoded").glob("*.mp3")], ["enc-b.mp3"])
+
+    def test_encodes_in_parallel(self):
+        for i in range(6):
+            shutil.copy(FIXTURES / "two.m4a", self.root / f"song{i}.m4a")
+            encode.copy_tags(FIXTURES / "two.m4a", self.root / f"song{i}.m4a")
+            with (self.root / f"song{i}.m4a").open("ab") as f:
+                f.write(bytes([i]))                     # a different hash per file
+        lock, running, peak = threading.Lock(), [0], [0]
+        class Counting(CopyEncoder):
+            def encode(self, src, dst):
+                with lock:
+                    running[0] += 1
+                    peak[0] = max(peak[0], running[0])
+                time.sleep(0.2)
+                super().encode(src, dst)
+                with lock:
+                    running[0] -= 1
+        lib = Library(self.root, self.cache, min_interval=0, encoder=Counting())
+        lib.wait_for_encoding()
+        self.assertEqual(len(lib.tracks(MAIN_PLAYLIST_ID)), 7)
+        self.assertEqual(peak[0], min(library_mod.ENCODE_WORKERS, 7))
+
+    def test_unreadable_file_is_skipped(self):
+        bad = self.root / "locked.m4a"
+        shutil.copy(FIXTURES / "two.m4a", bad)
+        with bad.open("ab") as f:
+            f.write(b"x")
+        bad.chmod(0)
+        try:
+            lib = Library(self.root, self.cache, min_interval=0)
+            self.assertEqual(len(lib.tracks(MAIN_PLAYLIST_ID)), 1)      # the other song is still served
+        finally:
+            bad.chmod(0o644)
+
+    def test_reconfigure_applies_new_settings(self):
+        sub = self.root / "Run"
+        sub.mkdir()
+        shutil.copy(FIXTURES / "one.mp3", sub / "one.mp3")
+        lib = Library(self.root, self.cache, min_interval=60)
+        self.assertEqual({p["name"] for p in lib.playlists()}, {"music", "Run"})
+        lib.reconfigure(self.root, ["Run"], None)
+        self.assertEqual({p["name"] for p in lib.playlists()}, {"Run"})
 
 
-@unittest.skipUnless(encode.find("lame"), "LAME not installed")
 class RealAacTest(unittest.TestCase):
     """Apple's AAC encoder is on every Mac, so this always runs there."""
 
@@ -178,6 +246,7 @@ class RealAacTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+@unittest.skipUnless(encode.find("lame"), "LAME not installed")
 class RealLameTest(unittest.TestCase):
 
     def test_lame_v7_encode(self):

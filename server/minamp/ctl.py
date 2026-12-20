@@ -7,7 +7,7 @@
     minamp tracks NAME               # per song: in Apple Music, in the folder, on the watch
     minamp drift NAME [--remove]     # missing songs; --remove trashes songs no longer in the playlist
     minamp get-song NAME SONG_ID     # copy a song you own from the Music app into the folder
-    minamp set-folder PATH           # these three edit server.toml and restart a running server
+    minamp set-folder PATH           # these three edit server.toml; a running server applies it within seconds
     minamp set-playlists [NAME ...]  # with --all: offer every folder
     minamp set-encode VALUE
     minamp new-playlist NAME         # makes the folder and offers it to the watch
@@ -128,13 +128,6 @@ def set_toml(path: Path, key: str, value) -> None:
     tmp.replace(path)
 
 
-def _restart_if_running() -> bool:
-    if agent_state(AGENTS["server"])["running"]:
-        _launchctl("kickstart", "-k", f"{_domain()}/{AGENTS['server']}")
-        return True
-    return False
-
-
 def set_folder(cfg_path: Path, folder: str) -> dict:
     p = Path(folder).expanduser()
     if not p.is_dir():
@@ -142,10 +135,10 @@ def set_folder(cfg_path: Path, folder: str) -> dict:
     home = str(Path.home())
     shown = "~" + str(p)[len(home):] if str(p).startswith(home + "/") else str(p)
     set_toml(cfg_path, "music_root", shown)
-    return {"musicRoot": str(p), "restarted": _restart_if_running()}
+    return {"musicRoot": str(p)}
 
 
-def set_playlists(cfg_path: Path, names, offer_all: bool, restart: bool = True) -> dict:
+def set_playlists(cfg_path: Path, names, offer_all: bool) -> dict:
     cfg = config_mod.load(cfg_path, require_token=False)
     if offer_all:
         set_toml(cfg_path, "playlists", None)
@@ -157,17 +150,17 @@ def set_playlists(cfg_path: Path, names, offer_all: bool, restart: bool = True) 
             if name.casefold() != cfg.music_root.name.casefold():
                 (cfg.music_root / name).mkdir(parents=True, exist_ok=True)
         set_toml(cfg_path, "playlists", list(names))
-    return {"playlists": None if offer_all else list(names), "restarted": restart and _restart_if_running()}
+    return {"playlists": None if offer_all else list(names)}
 
 
-def set_encode(cfg_path: Path, value: str, restart: bool = True) -> dict:
+def set_encode(cfg_path: Path, value: str) -> dict:
     cfg = config_mod.load(cfg_path, require_token=False)
     try:
         enc = encode.resolve(value, cfg.flame_path, cfg.lame_path)
     except encode.EncodeError as e:
         raise CtlError(str(e))
     set_toml(cfg_path, "encode", value)
-    return {"encode": value, "encoder": enc.name if enc else None, "restarted": restart and _restart_if_running()}
+    return {"encode": value, "encoder": enc.name if enc else None}
 
 
 def _check_name(name: str) -> str:
@@ -177,7 +170,7 @@ def _check_name(name: str) -> str:
     return name
 
 
-def new_playlist(cfg_path: Path, name: str, restart: bool = True) -> dict:
+def new_playlist(cfg_path: Path, name: str) -> dict:
     """Makes a playlist folder and offers it to the watch."""
     name = _check_name(name)
     cfg = config_mod.load(cfg_path, require_token=False)
@@ -187,11 +180,9 @@ def new_playlist(cfg_path: Path, name: str, restart: bool = True) -> dict:
     if name.casefold() in existing:
         raise CtlError(f"there is already a playlist called {name}")
     (cfg.music_root / name).mkdir()
-    restarted = False
     if cfg.playlists is not None:     # with a list, the new folder must be added to it
         set_toml(cfg_path, "playlists", cfg.playlists + [name])
-        restarted = restart and _restart_if_running()
-    return {"name": name, "restarted": restarted, "needsRestart": cfg.playlists is not None}
+    return {"name": name}
 
 
 def unique_path(folder: Path, filename: str) -> Path:
@@ -371,6 +362,8 @@ def run_drift(cfg, name: str, remove: bool) -> dict:
     except RuntimeError as e:
         raise CtlError(f"Music: {e}")
     missing, extra = drift.compare(songs, drift.read_folder(folder))
+    if remove and not songs and extra:
+        raise CtlError(f"Music returned no songs for {name}, so nothing was moved to the Trash")
     removed = [str(drift.move_to_trash(Path(f["path"]))) for f in extra] if remove else []
     return {"playlist": name, "folder": str(folder), "songs": len(songs), "missing": missing,
             "extra": [f["path"] for f in extra], "removed": removed}
@@ -467,8 +460,10 @@ def main(argv=None):
         elif args.cmd == "encoders":
             out = {"encoders": encoders(cfg), "current": cfg.encode}
         elif args.cmd == "music-playlists":
-            text = _osa('tell application "Music" to get name of user playlists')
-            out = {"playlists": [n.strip() for n in text.split(", ") if n.strip()] if text else []}
+            # One name per line: names can contain commas.
+            text = _osa('tell application "Music" to set ns to name of user playlists\n'
+                        'set AppleScript\'s text item delimiters to linefeed\nreturn ns as text')
+            out = {"playlists": [n for n in text.splitlines() if n.strip()]}
         elif args.cmd == "server":
             out = server(args.action)
         elif args.cmd == "tracks":

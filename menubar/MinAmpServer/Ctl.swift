@@ -142,6 +142,7 @@ struct Drift: Decodable {
     let playlist: String
     let songs: Int
     let missing: [Missing]
+    let extra: [String]
     let removed: [String]
 }
 

@@ -14,6 +14,7 @@ struct PlaylistView: View {
     @State private var reloading = false
     @State private var loadedAt: Date?
     @State private var dropTargeted = false
+    @State private var confirmTrash = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -98,6 +99,20 @@ struct PlaylistView: View {
                 if !d.removed.isEmpty {
                     Text("Moved to the Trash: " + d.removed.map { URL(fileURLWithPath: $0).lastPathComponent }
                         .joined(separator: ", "))
+                } else if !d.extra.isEmpty {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Not in the Apple Music playlist: \(d.extra.count)").bold()
+                            Text(d.extra.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ", "))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Move to Trash…") { confirmTrash = true }.disabled(working)
+                    }
+                    .confirmationDialog("Move \(d.extra.count) file(s) from \(name) to the Trash?",
+                                        isPresented: $confirmTrash) {
+                        Button("Move to Trash", role: .destructive) { Task { await checkDrift(remove: true) } }
+                    }
                 }
                 if d.missing.isEmpty {
                     Text("Nothing missing.")
@@ -141,11 +156,12 @@ struct PlaylistView: View {
         }
     }
 
-    private func checkDrift() async {
+    private func checkDrift(remove: Bool = false) async {
         working = true
         defer { working = false }
         do {
-            drift = try await Ctl.run(Drift.self, "drift", name, "--remove")
+            drift = try await (remove ? Ctl.run(Drift.self, "drift", name, "--remove")
+                                      : Ctl.run(Drift.self, "drift", name))
             model.error = nil
         } catch {
             model.error = error.localizedDescription
@@ -162,7 +178,7 @@ struct PlaylistView: View {
             model.error = nil
             if let d = drift {
                 drift = Drift(playlist: d.playlist, songs: d.songs, missing: d.missing.filter { $0.id != m.id },
-                              removed: d.removed)
+                              extra: d.extra, removed: d.removed)
             }
         } catch {
             model.error = "\(m.title): \(error.localizedDescription)"

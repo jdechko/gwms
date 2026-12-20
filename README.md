@@ -18,7 +18,7 @@ gwms has four parts:
 3. The server encodes each song once into a cache (your files are never changed) and serves the smaller copy: AAC at 80 kbps by default, with Apple's encoder that comes with macOS.
 4. The watch app asks for the playlists, downloads only new songs and removes deleted ones. A song in two playlists is stored once. Then it plays them in the watch's own music player.
 
-The **drift check** compares a playlist folder with the Apple Music playlist of the same name. It moves songs no longer in the playlist to the Trash and lists songs you still need to add. For songs you bought, matched or uploaded, it can copy the Music app's own file into the folder.
+The **drift check** compares a playlist folder with the Apple Music playlist of the same name. It lists songs you still need to add, and songs no longer in the playlist, which it moves to the Trash only after you confirm. For songs you bought, matched or uploaded, it can copy the Music app's own file into the folder.
 
 Measured on a Forerunner 965 at home: about 0.2–0.4 MB/s. A 92-song playlist (277 MB as FLAME 96) took 33 minutes of downloading, and a 30-song sync used about 1% battery. The AAC 80 default is about 15% smaller than FLAME 96, so syncs are a little faster.
 

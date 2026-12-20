@@ -13,6 +13,7 @@ pass it as ?token= instead, because the watch's image download can't set headers
 Logs hold method, path (IDs only), status, size and time; no names or addresses.
 """
 import argparse
+import hashlib
 import json
 import logging
 import re
@@ -53,6 +54,49 @@ def valid_state(data) -> bool:
         return False
     part, parts = data.get("part", 0), data.get("parts", 1)
     return isinstance(part, int) and isinstance(parts, int) and 0 <= part < parts <= 100
+
+
+class Reloader:
+    """Applies changes to the music folder, playlists and encoding in server.toml without a
+    restart, so changing a setting doesn't cut off a sync in progress. Checks the file's
+    modification time at most every 2 seconds."""
+
+    def __init__(self, cfg_path, library):
+        self.cfg_path, self.library = Path(cfg_path), library
+        self._lock = threading.Lock()
+        self._checked = 0.0
+        self._mtime = self._stat()
+
+    def _stat(self):
+        try:
+            return self.cfg_path.stat().st_mtime
+        except OSError:
+            return None
+
+    def check(self):
+        with self._lock:
+            if time.monotonic() - self._checked < 2:
+                return
+            self._checked = time.monotonic()
+            mtime = self._stat()
+            if mtime is None or mtime == self._mtime:
+                return
+            self._mtime = mtime
+            try:
+                cfg = config_mod.load(self.cfg_path, require_token=False)
+                encoder = encode.resolve(cfg.encode, cfg.flame_path, cfg.lame_path)
+            except (config_mod.ConfigError, encode.EncodeError) as e:
+                log.warning("server.toml changed but wasn't applied: %s", e)
+                return
+            self.library.reconfigure(cfg.music_root, cfg.playlists, encoder)
+            log.info("settings applied: folder %s, playlists %s, encoding %s", cfg.music_root,
+                     "all" if cfg.playlists is None else len(cfg.playlists), encoder.name if encoder else "off")
+
+
+def listing_version(tracks) -> str:
+    """Changes whenever the playlist's track list does, so the watch can tell when a playlist
+    changed between the pages it read."""
+    return hashlib.sha256(",".join(t["id"] for t in tracks).encode()).hexdigest()[:8]
 
 
 class StateParts:
@@ -97,6 +141,7 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
     cfg_path = cfg_path or config_mod.DEFAULT_PATH
     web_auth = web.WebAuth(cfg.web_password)
     state_parts = StateParts()
+    reloader = Reloader(cfg_path, library)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "MinAmp"
@@ -159,6 +204,7 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
         def _run(self, fn):
             started = time.monotonic()
             try:
+                reloader.check()
                 if web.handles(self.path.split("?")[0]):
                     web.handle(self, cfg_path, web_auth)
                 elif self._authorized():
@@ -185,7 +231,8 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
         def _get(self):
             path, _, query = self.path.partition("?")
             if path == "/v1/playlists":
-                return self._json(200, {"playlists": library.playlists(), "encoding": library.pending})
+                return self._json(200, {"playlists": library.playlists(), "encoding": library.pending,
+                                        "encodeFailed": library.failed})
             m = re.fullmatch(r"/v1/playlists/([0-9a-f]{12})", path)
             if m:
                 tracks = library.tracks(m.group(1))
@@ -203,7 +250,8 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
                 keys = ("id", "title", "artist", "album", "bytes", "format", "art")
                 page = [{k: t[k] for k in keys} for t in tracks[offset:offset + limit]]
                 nxt = offset + limit if offset + limit < len(tracks) else None
-                return self._json(200, {"id": m.group(1), "tracks": page, "total": len(tracks), "next": nxt})
+                return self._json(200, {"id": m.group(1), "tracks": page, "total": len(tracks), "next": nxt,
+                                        "version": listing_version(tracks)})
             m = re.fullmatch(r"/v1/tracks/([0-9a-f]{16})", path)
             if m:
                 return self._audio(m.group(1))
@@ -246,7 +294,10 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
             if t is None:
                 return self._error(404, "no such track")
             path = Path(t["file"])
-            size = path.stat().st_size
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:          # removed since the last scan
+                return self._error(404, "no such track")
             start, end = 0, size - 1
             rng = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
             if self.headers.get("Range") and not rng:

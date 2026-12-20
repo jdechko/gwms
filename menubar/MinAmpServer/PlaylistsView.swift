@@ -46,7 +46,7 @@ struct PlaylistsView: View {
                         LabeledContent(name) {
                             switch r {
                             case .success(let d):
-                                Text("\(d.missing.count) missing, \(d.removed.count) removed")
+                                Text("\(d.missing.count) missing, \(d.extra.count) not in Apple Music")
                             case .failure(let e):
                                 Text(e.localizedDescription).foregroundStyle(.red)
                             }
@@ -56,7 +56,7 @@ struct PlaylistsView: View {
             } header: {
                 Text("Drift check")
             } footer: {
-                Text("Songs no longer in the Apple Music playlist go to the Trash.")
+                Text("Nothing is moved to the Trash here. Open a playlist to review and remove files.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -87,7 +87,7 @@ struct PlaylistsView: View {
         defer { checking = false }
         for name in pickedMusic {
             do {
-                results[name] = .success(try await Ctl.run(Drift.self, "drift", name, "--remove"))
+                results[name] = .success(try await Ctl.run(Drift.self, "drift", name))
             } catch {
                 results[name] = .failure(error)
             }

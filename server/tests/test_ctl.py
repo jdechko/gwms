@@ -85,17 +85,15 @@ class TomlEditTest(unittest.TestCase):
         root = self.tmp / "Music"
         root.mkdir()
         ctl.set_toml(self.path, "music_root", str(root))
-        with mock.patch.object(ctl, "_restart_if_running", return_value=False):
-            ctl.set_playlists(self.path, ["Workout", "Music"], offer_all=False)
+        ctl.set_playlists(self.path, ["Workout", "Music"], offer_all=False)
         self.assertTrue((root / "Workout").is_dir())
         self.assertFalse((root / "Music").exists())     # the music folder's own name: its loose files
         with self.assertRaises(ctl.CtlError):
             ctl.set_playlists(self.path, ["../x"], offer_all=False)
 
     def test_bad_encode_setting_is_refused(self):
-        with mock.patch.object(ctl, "_restart_if_running", return_value=False):
-            with self.assertRaises(ctl.CtlError):
-                ctl.set_encode(self.path, "ogg:96")
+        with self.assertRaises(ctl.CtlError):
+            ctl.set_encode(self.path, "ogg:96")
         self.assertNotIn("encode", tomllib.loads(self.path.read_text()))
 
 
@@ -157,6 +155,23 @@ class TracksTest(unittest.TestCase):
         self.assertFalse(out["musicPlaylist"])
         self.assertEqual({r["inMusic"] for r in out["songs"]}, {None})
         self.assertEqual(len(out["songs"]), 2)
+
+    def test_drift_reports_without_moving_unless_asked(self):
+        music = [{"title": "Test Song One", "artist": "Test Artist", "id": "A", "cloud": "", "file": "", "canGet": False}]
+        with mock.patch.object(ctl.drift, "read_playlist", return_value=music), \
+                mock.patch.object(ctl.drift, "move_to_trash") as trash:
+            out = ctl.run_drift(self.cfg, "Workout", remove=False)
+            self.assertEqual(len(out["extra"]), 1)
+            trash.assert_not_called()
+            ctl.run_drift(self.cfg, "Workout", remove=True)
+            trash.assert_called_once()
+
+    def test_drift_refuses_to_empty_a_folder_when_music_returns_nothing(self):
+        with mock.patch.object(ctl.drift, "read_playlist", return_value=[]), \
+                mock.patch.object(ctl.drift, "move_to_trash") as trash:
+            with self.assertRaises(ctl.CtlError):
+                ctl.run_drift(self.cfg, "Workout", remove=True)
+            trash.assert_not_called()
 
     def test_status_lists_folders(self):
         out = ctl.status(self.cfg)

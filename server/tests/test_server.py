@@ -1,6 +1,7 @@
 """Endpoint, auth and Range tests against a real server on a free port."""
 import http.client
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -183,6 +184,21 @@ class ServerTest(unittest.TestCase):
         saved = json.loads(self.cfg.state_file.read_text())
         self.assertEqual(saved["playlists"], {playlist_id("Workout"): ["abc"]})
         self.assertIn("receivedAt", saved)
+
+    def test_page_carries_a_listing_version(self):
+        pid = playlist_id("Workout")
+        r, data = self.request("GET", f"/v1/playlists/{pid}?limit=1&offset=0")
+        v1 = json.loads(data)["version"]
+        os.remove(self.cfg.music_root / "Workout" / "01 One.mp3")
+        r, data = self.request("GET", f"/v1/playlists/{pid}?limit=1&offset=0")
+        self.assertNotEqual(json.loads(data)["version"], v1)
+
+    def test_track_removed_since_the_scan_is_404(self):
+        self.library.min_interval = 60
+        tid = self.workout_tracks()[0]["id"]
+        os.remove(self.cfg.music_root / "Workout" / "01 One.mp3")
+        r, _ = self.request("GET", f"/v1/tracks/{tid}")
+        self.assertEqual(r.status, 404)
 
     def post_state(self, body):
         r, _ = self.request("POST", "/v1/watch/state", body=json.dumps(body),

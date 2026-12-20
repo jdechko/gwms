@@ -1,6 +1,7 @@
 """The phone page: sign-in, the session cookie, and that its API is closed without one."""
 import http.client
 import json
+import time
 import shutil
 import tempfile
 import threading
@@ -130,12 +131,31 @@ class ActionsTest(WebTest):
         super().setUp()
         _, self.cookie = self.login()
 
-    def test_picking_playlists_saves_and_restarts_after_replying(self):
+    def test_picking_playlists_saves_without_a_restart(self):
         r, data = self.request("POST", "/web/api/playlists", {"names": ["Workout", "Chill"]}, cookie=self.cookie)
         self.assertEqual(r.status, 200, data)
         self.assertEqual(tomllib.loads(self.cfg_path.read_text())["playlists"], ["Workout", "Chill"])
         self.assertTrue((self.cfg.music_root / "Chill").is_dir())
-        self.restarts.assert_called_once()
+        self.restarts.assert_not_called()           # the server applies server.toml itself
+
+    def test_settings_change_is_applied_without_a_restart(self):
+        r, data = self.request("POST", "/web/api/playlists", {"names": ["Chill"]}, cookie=self.cookie)
+        self.assertEqual(r.status, 200, data)
+        time.sleep(2.1)                             # the server checks server.toml every 2 s
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/v1/playlists", headers={"Authorization": f"Bearer {TOKEN}"})
+        names = [p["name"] for p in json.loads(conn.getresponse().read())["playlists"]]
+        conn.close()
+        self.assertEqual(names, ["Chill"])
+
+    def test_negative_length_is_refused(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.putrequest("POST", "/web/login")
+        conn.putheader("X-MinAmp", "1")
+        conn.putheader("Content-Length", "-1")
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 413)
+        conn.close()
 
     def test_bad_names_are_refused(self):
         r, _ = self.request("GET", "/web/api/tracks?name=../etc", cookie=self.cookie)
@@ -197,7 +217,7 @@ class AddTest(WebTest):
         r, data = self.request("POST", "/web/api/new-playlist", {"name": "Running"}, cookie=self.cookie)
         self.assertEqual(r.status, 200, data)
         self.assertEqual(tomllib.loads(self.cfg_path.read_text())["playlists"], ["Workout", "Running"])
-        self.restarts.assert_called_once()
+        self.restarts.assert_not_called()
 
 
 class DisabledTest(WebTest):

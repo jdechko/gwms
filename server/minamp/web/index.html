@@ -229,8 +229,7 @@ function renderPlaylists() {
     try {
       const out = await api("/web/api/new-playlist", { name });
       showError(null);
-      if (out.restarted) await waitForRestart("Saving… the server is restarting.");
-      else { await refreshStatus(); render(); }
+      await refreshStatus(); render();
     } catch (e) { showError(e); }
   };
   document.querySelectorAll("[data-open]").forEach((el) => el.onclick = () => {
@@ -244,7 +243,7 @@ function renderPlaylists() {
     try {
       await api("/web/api/playlists", { names });
       showError(null);
-      await waitForRestart("Saving… the server is restarting.");
+      await refreshStatus(); render();
     } catch (e) { showError(e); el.checked = !el.checked; }
   });
 }
@@ -277,7 +276,10 @@ async function renderPlaylist(name) {
   let driftHtml = "";
   if (d) {
     const removed = d.removed.length
-      ? `<div class="row"><div class="main"><div>Moved to the Trash</div><div class="sub">${d.removed.map((p) => esc(p.split("/").pop())).join(", ")}</div></div></div>` : "";
+      ? `<div class="row"><div class="main"><div>Moved to the Trash</div><div class="sub">${d.removed.map((p) => esc(p.split("/").pop())).join(", ")}</div></div></div>`
+      : d.extra.length
+      ? `<div class="row"><div class="main"><div><b>Not in the Apple Music playlist: ${d.extra.length}</b></div><div class="sub">${d.extra.map((p) => esc(p.split("/").pop())).join(", ")}</div></div>
+          <button class="btn small secondary" id="trash">Move to Trash</button></div>` : "";
     const missing = d.missing.map((m, i) => `
       <div class="row">
         <div class="main"><div class="ellipsis">${esc(m.title)}</div><div class="sub ellipsis">${esc(m.artist)}</div></div>
@@ -362,6 +364,18 @@ async function renderPlaylist(name) {
     setBusy(null);
     renderPlaylist(name);
   };
+  if ($("trash")) $("trash").onclick = async () => {
+    if (!confirm(`Move ${d.extra.length} file(s) from ${name} to the Trash on the Mac?`)) return;
+    $("trash").disabled = true;
+    setBusy("Moving to the Trash…");
+    try {
+      state.drift[name] = await api("/web/api/drift", { name, remove: true });
+      delete state.tracks[name];
+      showError(null);
+    } catch (e) { showError(e); }
+    setBusy(null);
+    renderPlaylist(name);
+  };
   if ($("copy")) $("copy").onclick = async () => {
     const text = d.missing.map((m) => `${m.artist} - ${m.title}`).join("\n");
     try { await navigator.clipboard.writeText(text); $("copy").textContent = "Copied"; }
@@ -419,7 +433,7 @@ function renderServer() {
       await api("/web/api/encode", { value: ev.target.value });
       state.tracks = {};
       showError(null);
-      await waitForRestart("Saving… the server is restarting.");
+      await refreshStatus(); render();
     } catch (e) { showError(e); render(); }
   };
   $("logout").onclick = async () => {
