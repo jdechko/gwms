@@ -39,14 +39,13 @@ struct MainView: View {
                 }
             }
         }
+        // The status is polled only while this window is open.
         .onAppear {
             model.interval = 5
-            Task {
-                await model.refresh()
-                await model.loadChoices()
-            }
+            model.startPolling()
+            Task { await model.loadChoices() }
         }
-        .onDisappear { model.interval = 30 }
+        .onDisappear { model.stopPolling() }
     }
 }
 

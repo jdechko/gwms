@@ -145,6 +145,9 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "MinAmp"
+        # A client that stops sending or reading for this long is dropped, so a stalled
+        # connection doesn't hold a thread forever. Generous: the watch reads slowly.
+        timeout = 120
         sys_version = ""
 
         # --- plumbing ---------------------------------------------------

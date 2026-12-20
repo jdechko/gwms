@@ -47,6 +47,10 @@ class MinAmpSync extends Communications.SyncDelegate {
     private var _encoding as Number = 0;            // songs the server hasn't listed yet (still encoding)
     private var _version as String? = null;         // listing version of the playlist being read
     private var _restarts as Number = 0;
+    // The tracks on the watch, kept in memory once planned so large libraries don't read the
+    // stored list for every song. _haveSet is for lookups; null until plan() runs.
+    private var _have as Array<String> = [] as Array<String>;
+    private var _haveSet as Dictionary<String, Boolean>? = null;
 
     function initialize() {
         SyncDelegate.initialize();
@@ -149,7 +153,7 @@ class MinAmpSync extends Communications.SyncDelegate {
             getPage(next);
             return;
         }
-        Application.Storage.setValue("p:" + pid, ids);
+        if (!save("p:" + pid, ids)) { return; }
         _listIds = [] as Array<String>;
         _version = null;
         _listIdx++;
@@ -189,14 +193,17 @@ class MinAmpSync extends Communications.SyncDelegate {
             }
         }
         keep = reconcile(keep);
-        Application.Storage.setValue("have", keep);
+        _have = keep;
+        _haveSet = {} as Dictionary<String, Boolean>;
+        for (var i = 0; i < keep.size(); i++) { (_haveSet as Dictionary)[keep[i]] = true; }
+        if (!save("have", keep)) { return; }
 
         var stats = Media.getCacheStatistics();
         // Byte counts stay Long: the watch's capacity is well past a Number's 2 GB limit.
         var free = stats.capacity - stats.size - STORAGE_MARGIN;
         for (var i = 0; i < _wanted.size(); i++) {
             var id = _wanted[i];
-            if (keep.indexOf(id) >= 0) { continue; }
+            if ((_haveSet as Dictionary).hasKey(id)) { continue; }
             var bytes = _info[id][3] as Number;
             if (_totalBytes + bytes.toLong() <= free) {
                 _queue.add(id);
@@ -294,9 +301,9 @@ class MinAmpSync extends Communications.SyncDelegate {
             var info = _info[id];
             // Keep the ref ID exactly as returned (a Number); a text copy does not match the cache.
             Application.Storage.setValue("t:" + id, [(obj as Media.ContentRef).getId(), info[0], info[1], info[2]]);
-            var have = Store.have();
-            have.add(id);
-            Application.Storage.setValue("have", have);
+            _have.add(id);
+            (_haveSet as Dictionary)[id] = true;
+            if (!save("have", _have)) { return; }
             _added++;
         } else if (code == 401 || code == 429) {
             finish(describe(code), false);
@@ -481,7 +488,8 @@ class MinAmpSync extends Communications.SyncDelegate {
             var ids = Store.playlistTracks(pls[i][0] as String);
             var on = [] as Array<String>;
             for (var j = 0; j < ids.size(); j++) {
-                if (Store.track(ids[j]) != null) { on.add(ids[j]); }
+                var on_watch = _haveSet != null ? (_haveSet as Dictionary).hasKey(ids[j]) : Store.track(ids[j]) != null;
+                if (on_watch) { on.add(ids[j]); }
             }
             lists[pls[i][0] as String] = on;
         }
@@ -528,6 +536,19 @@ class MinAmpSync extends Communications.SyncDelegate {
         if (code == 429) { return "Too many wrong tokens; wait 10 minutes"; }
         if (code <= 0) { return "Server unreachable (" + code + ")"; }
         return "Server error " + code;
+    }
+
+    // A stored value is limited in size (about 32 KB, roughly 1,500 track IDs). Ends the sync
+    // with a message instead of crashing when a list outgrows it.
+    private function save(key as String, value as Array) as Boolean {
+        try {
+            Application.Storage.setValue(key, value);
+            return true;
+        } catch (e) {
+            log("save " + key + " failed: " + e.getErrorMessage());
+            finish("Too many songs for the watch to track", false);
+            return false;
+        }
     }
 
     private function log(msg as String) as Void {

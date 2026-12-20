@@ -51,7 +51,9 @@ struct MenuContent: View {
         Divider()
         Button("Quit") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+            .onAppear { Task { await model.refresh() } }
     }
+    // No polling in the background: the menu reads the status each time it opens.
 }
 
 struct MenuLabel: View {
@@ -66,7 +68,7 @@ struct MenuLabel: View {
                     openWindow(id: "main")
                     NSApp.activate()
                 }
-                model.startPolling()
+                await model.refresh()
             }
     }
 }

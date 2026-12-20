@@ -1,5 +1,9 @@
 """Summarizes the server log, one sync at a time: tracks fetched, size, speed, failures.
 
+Two speeds: "sending" counts only the time spent sending songs. "overall" runs from the first
+song request to the last song sent, so it includes the watch's pauses between songs; it is
+the speed you actually wait for.
+
     scripts/synclog              the last sync
     scripts/synclog --all        one line per sync
     scripts/synclog --log FILE   another log (default: server.log in the configured log folder)
@@ -48,13 +52,15 @@ def summarize(rows):
     secs = sum(r[5] for r in ok) / 1000
     mb = sum(r[4] for r in ok) / 1e6
     fetched = Counter(r[2] for r in tracks)
+    # A log line is written when a request ends; its start is that time minus its duration.
+    span = ((ok[-1][0] - (ok[0][0] - timedelta(milliseconds=ok[0][5]))).total_seconds()) if ok else 0
     return {
         "start": rows[0][0], "end": rows[-1][0],
         "playlists": sum(1 for r in rows if r[2].startswith("/v1/playlists/")),
         "tracks_ok": len(ok), "track_ids": sorted({r[2].rsplit("/", 1)[1] for r in ok}),
         "tracks_failed": Counter(r[3] for r in tracks if r[3] not in ("200", "206")),
         "retried": sorted(p.rsplit("/", 1)[1] for p, n in fetched.items() if n > 1),
-        "mb": mb, "rate": mb / secs if secs else 0.0,
+        "mb": mb, "rate": mb / secs if secs else 0.0, "overall": mb / span if span > 0 else 0.0,
         "art": Counter(r[3] for r in art),
         "auth": Counter(r[3] for r in rows if r[3] in ("401", "429")),
         "errors5xx": Counter(r[3] for r in rows if r[3].startswith("5")),
@@ -65,7 +71,7 @@ def summarize(rows):
 def one_line(s):
     mins = (s["end"] - s["start"]).total_seconds() / 60
     return (f"{s['start']:%m-%d %H:%M}  {mins:5.1f} min  tracks {s['tracks_ok']:3d} ({s['mb']:.1f} MB, "
-            f"{s['rate']:.2f} MB/s)  failed {sum(s['tracks_failed'].values())}  art {dict(s['art']) or '-'}  "
+            f"{s['rate']:.2f} MB/s sending, {s['overall']:.2f} overall)  failed {sum(s['tracks_failed'].values())}  art {dict(s['art']) or '-'}  "
             f"auth {dict(s['auth']) or '-'}  state {','.join(s['state']) or 'none'}")
 
 

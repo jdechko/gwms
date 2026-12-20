@@ -18,13 +18,21 @@ if [[ ! -x "$SERVER_DIR/.venv/bin/python" ]]; then
 fi
 "$SERVER_DIR/.venv/bin/pip" install -q -r "$SERVER_DIR/requirements.txt"
 
+# Pinned versions of what this script downloads and builds. These are the ones tested here;
+# raise them on purpose, not by accident.
+XCADDY_VERSION=v0.4.7
+CADDY_VERSION=v2.11.9
+CADDY_CLOUDFLARE_VERSION=v0.2.4
+FLAME_COMMIT=52c93171d231885837b2b93e355104547a317807
+
 # 2. Caddy with the Cloudflare DNS module
 if [[ ! -x "$SERVER_DIR/caddy/caddy" ]]; then
   command -v go >/dev/null || { print "Go is needed to build Caddy: brew install go"; exit 1; }
   say "Building Caddy with the Cloudflare DNS module"
   tmp=$(mktemp -d)
-  GOBIN="$tmp" go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
-  "$tmp/xcaddy" build --with github.com/caddy-dns/cloudflare --output "$SERVER_DIR/caddy/caddy"
+  GOBIN="$tmp" go install "github.com/caddyserver/xcaddy/cmd/xcaddy@$XCADDY_VERSION"
+  "$tmp/xcaddy" build "$CADDY_VERSION" --with "github.com/caddy-dns/cloudflare@$CADDY_CLOUDFLARE_VERSION" \
+    --output "$SERVER_DIR/caddy/caddy"
   rm -rf "$tmp"
 fi
 
@@ -32,7 +40,8 @@ fi
 if [[ ${1:-} == --with-flame && ! -x "$SERVER_DIR/tools/flame" ]]; then
   say "Building FLAME (github.com/marcoarment/flame)"
   tmp=$(mktemp -d)
-  git clone -q --depth 1 https://github.com/marcoarment/flame.git "$tmp/flame"
+  git clone -q https://github.com/marcoarment/flame.git "$tmp/flame"
+  git -C "$tmp/flame" -c advice.detachedHead=false checkout -q "$FLAME_COMMIT"
   (cd "$tmp/flame/lame" && sh configure --disable-shared --enable-static >/dev/null && make -j"$(sysctl -n hw.ncpu)" >/dev/null)
   mkdir -p "$SERVER_DIR/tools"
   cp "$tmp/flame/lame/frontend/lame" "$SERVER_DIR/tools/flame"
@@ -58,8 +67,8 @@ chmod 600 "$CONF_DIR/secrets.env"
   || { print "Set MINAMP_DOMAIN and CF_API_TOKEN in $CONF_DIR/secrets.env first."; exit 1; }
 
 # 4. Music folder
-music_root=$("$SERVER_DIR/.venv/bin/python" -c "import sys; sys.path.insert(0, '$SERVER_DIR')
-from minamp import config; print(config.load(require_token=False).music_root)")
+music_root=$("$SERVER_DIR/.venv/bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1])
+from minamp import config; print(config.load(require_token=False).music_root)' "$SERVER_DIR")
 mkdir -p "$music_root"
 
 # 5. launchd agents

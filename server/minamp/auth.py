@@ -15,11 +15,13 @@ class Guard:
         self._failures = {}     # client -> [timestamps]
         self._blocked = {}      # client -> unblock time
         self._lock = threading.Lock()
+        self._pruned = clock()
 
     def check(self, authorization: str, client: str) -> str:
         """Returns "ok", "bad" (wrong or missing token) or "blocked" (too many failures)."""
         now = self._clock()
         with self._lock:
+            self._prune(now)
             until = self._blocked.get(client)
             if until is not None:
                 if now < until:
@@ -36,3 +38,12 @@ class Guard:
             else:
                 self._failures[client] = recent
             return "bad"
+
+    def _prune(self, now):
+        """Forgets clients whose failures are older than the window, at most once a minute,
+        so the tables don't grow with every address that ever tried."""
+        if now - self._pruned < 60:
+            return
+        self._pruned = now
+        self._blocked = {c: t for c, t in self._blocked.items() if t > now}
+        self._failures = {c: ts for c, ts in self._failures.items() if ts and now - ts[-1] < WINDOW_SEC}

@@ -48,18 +48,19 @@ def match(playlist: list, folder: list):
 
     Returns (pairs, missing, extra): [(song, file)], songs with no file, files not in the playlist.
     """
-    unmatched = list(folder)
-    pairs, missing = [], []
+    by_title = {}               # normalized title -> indexes of folder files, in folder order
+    for i, f in enumerate(folder):
+        by_title.setdefault(normalize(f["title"]), []).append(i)
+    used, pairs, missing = set(), [], []
     for song in playlist:
-        title = normalize(song["title"])
-        hit = next((f for f in unmatched if normalize(f["title"]) == title
-                    and _artists_match(song.get("artist", ""), f.get("artist", ""))), None)
+        hit = next((i for i in by_title.get(normalize(song["title"]), [])
+                    if i not in used and _artists_match(song.get("artist", ""), folder[i].get("artist", ""))), None)
         if hit is None:
             missing.append(song)
         else:
-            unmatched.remove(hit)
-            pairs.append((song, hit))
-    return pairs, missing, unmatched
+            used.add(hit)
+            pairs.append((song, folder[hit]))
+    return pairs, missing, [f for i, f in enumerate(folder) if i not in used]
 
 
 def compare(playlist: list, folder: list):

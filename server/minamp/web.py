@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -31,6 +32,8 @@ SESSION_SEC = 90 * 24 * 3600
 MAX_BODY = 4096
 MAX_UPLOAD = 300 * 1024 * 1024
 PAGE = Path(__file__).parent / "web" / "index.html"
+SCRIPT = Path(__file__).parent / "web" / "app.js"
+MIN_FREE = 1 << 30          # an upload must leave at least 1 GB free on the Mac
 
 
 class WebAuth:
@@ -73,8 +76,13 @@ def restart_soon():
                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# Icons a phone's browser asks for on its own. Answered 404 here so they aren't counted as
+# failed sign-ins against the watch's token.
+BROWSER_ICONS = ("/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png")
+
+
 def handles(path: str) -> bool:
-    return path == "/" or path.startswith("/web/")
+    return path == "/" or path.startswith("/web/") or path in BROWSER_ICONS
 
 
 def handle(h, cfg_path: Path, auth: WebAuth):
@@ -87,7 +95,11 @@ def handle(h, cfg_path: Path, auth: WebAuth):
         body = PAGE.read_bytes()
         return h._send(200, body, "text/html; charset=utf-8",
                        {**secure_headers, "Content-Security-Policy":
-                        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"})
+                        "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'"})
+    if path in BROWSER_ICONS:
+        return h._send(404, b"", "text/plain", secure_headers)
+    if path == "/web/app.js" and h.command in ("GET", "HEAD"):
+        return h._send(200, SCRIPT.read_bytes(), "text/javascript; charset=utf-8", secure_headers)
 
     def reply(status, obj, extra=None):
         h._send(status, json.dumps(obj).encode("utf-8"), "application/json", {**secure_headers, **(extra or {})})
@@ -186,6 +198,8 @@ def save_upload(cfg, name: str, filename: str, stream, length: int) -> dict:
     folder = ctl._folder_for(cfg, name)
     if not folder.is_dir():
         raise ValueError(f"folder not found: {folder.name}")
+    if shutil.disk_usage(folder).free < length + MIN_FREE:
+        raise ValueError(f"{filename}: not enough free space on the Mac")
     fd, tmp = tempfile.mkstemp(prefix=".upload-", suffix=Path(filename).suffix, dir=folder)
     try:
         with os.fdopen(fd, "wb") as f:

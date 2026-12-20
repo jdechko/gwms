@@ -69,6 +69,14 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.guard.check("Bearer secret-token", "a"), "ok")
 
 
+    def test_old_clients_are_forgotten(self):
+        for c in ("a", "b", "c"):
+            self.guard.check("Bearer nope", c)
+        self.now += auth.WINDOW_SEC + 61
+        self.guard.check("Bearer secret-token", "d")
+        self.assertEqual(self.guard._failures, {})
+
+
 class DriftTest(unittest.TestCase):
 
     def test_normalize(self):

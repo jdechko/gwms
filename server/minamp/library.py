@@ -59,6 +59,15 @@ def _list_dir(folder: Path) -> list:
         return []
 
 
+def music_folders(root: Path) -> list:
+    """The playlist subfolders of the music folder, in the order the watch and the apps show
+    them. Folders starting with a dot are hidden."""
+    if not root.is_dir():
+        return []
+    return sorted((p for p in _list_dir(root) if p.is_dir() and not p.name.startswith(".")),
+                  key=lambda p: p.name.lower())
+
+
 def playlist_id(name: str) -> str:
     return hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
 
@@ -143,6 +152,8 @@ class Library:
         self.cache_file = self.cache_dir / "library.json"
         self.min_interval = min_interval
         self._lock = threading.Lock()
+        self._scan_lock = threading.Lock()  # one scan at a time
+        self._gen = 0                       # bumped when settings change
         self._last_scan = 0.0
         self._files = self._load_cache()    # path -> entry
         self._playlists = {}                # playlist id -> {"name", "tracks": [entry]}
@@ -161,60 +172,83 @@ class Library:
         tmp.replace(self.cache_file)
 
     def refresh(self, force: bool = False):
-        """Rescans the folders, at most once per min_interval unless forced."""
+        """Rescans the folders, at most once per min_interval unless forced.
+
+        New or changed files are hashed without holding the library lock, so requests keep
+        being answered during a long scan. While another scan runs, an unforced call returns at
+        once and the current listing is used."""
         with self._lock:
             if not force and time.monotonic() - self._last_scan < self.min_interval:
                 return
-            files, playlists, by_id, changed = {}, {}, {}, False
-            expected, pending, failed = set(), 0, 0
-            known = set()       # short hashes of every song in the music folder, offered or not
-            all_subfolders = sorted(p for p in _list_dir(self.root) if p.is_dir() and not p.name.startswith(".")) \
-                if self.root.is_dir() else []
-            subfolders = [p for p in all_subfolders if self.picked is None or p.name.casefold() in self.picked]
-            main = self.root.is_dir() and (self.picked is None or self.root.name.casefold() in self.picked)
-            # The chosen folder's own files are the main playlist; each subfolder is another one.
-            # Folders not offered are still scanned, so their encoded copies stay in the cache:
-            # turning a playlist off and on again doesn't encode it all over again.
-            folders = ([self.root] if self.root.is_dir() else []) + all_subfolders
-            for folder in folders:
-                offered = folder in subfolders or (folder == self.root and main)
-                tracks = []
-                for p in sorted(_list_dir(folder), key=lambda x: x.name.lower()):
-                    if p.name.startswith(".") or p.suffix.lower() not in CONTENT_TYPES:
+        if not self._scan_lock.acquire(blocking=force):
+            return
+        try:
+            self._scan()
+        finally:
+            self._scan_lock.release()
+
+    def _scan(self):
+        with self._lock:
+            root, picked, cached, gen = self.root, self.picked, self._files, self._gen
+
+        # 1. Without the lock: list the folders and read new or changed files. Folders that
+        # aren't offered are read too, so their encoded copies stay in the cache and turning a
+        # playlist off and on again doesn't encode it all over again.
+        files, changed, known, found = {}, False, set(), []
+        subs = music_folders(root)
+        for folder in ([root] if root.is_dir() else []) + subs:
+            offered = picked is None or folder.name.casefold() in picked
+            songs = []
+            for p in sorted(_list_dir(folder), key=lambda x: x.name.lower()):
+                if p.name.startswith(".") or p.suffix.lower() not in CONTENT_TYPES:
+                    continue
+                # One unreadable file (no permission, an iCloud placeholder, removed mid-scan)
+                # is skipped, not allowed to fail the whole scan.
+                try:
+                    if not p.is_file():
                         continue
-                    # One unreadable file (no permission, an iCloud placeholder, removed mid-scan)
-                    # is skipped, not allowed to fail the whole scan.
+                    st = p.stat()
+                    entry = cached.get(str(p))
+                    if not entry or entry["bytes"] != st.st_size or entry["mtime"] != st.st_mtime:
+                        digest = file_hash(p)
+                        entry = {"id": digest[:ID_LENGTH], "hash": digest, "bytes": st.st_size,
+                                 "mtime": st.st_mtime, **read_tags(p), "art": art_id(p)}
+                        changed = True
+                    elif "art" not in entry or "kbps" not in entry:   # cache from an older version
+                        entry = {**entry, **read_tags(p), "art": art_id(p)}
+                        changed = True
+                except OSError as e:
+                    log.warning("skipping %s: %s", p.name, e.strerror or e)
+                    continue
+                files[str(p)] = entry
+                known.add(entry["hash"][:ID_LENGTH])
+                songs.append((p, entry))
+            found.append((folder, offered, songs))
+
+        # 2. With the lock: choose what to serve, queue encodes, and swap in the new listing.
+        with self._lock:
+            playlists, by_id, expected, pending, failed = {}, {}, set(), 0, 0
+            offered_subs = any(off for f, off, _ in found if f != root)
+            for folder, offered, songs in found:
+                if not offered:
+                    continue
+                tracks = []
+                for p, entry in songs:
                     try:
-                        if not p.is_file():
-                            continue
-                        st = p.stat()
-                        key = str(p)
-                        entry = self._files.get(key)
-                        if not entry or entry["bytes"] != st.st_size or entry["mtime"] != st.st_mtime:
-                            digest = file_hash(p)
-                            entry = {"id": digest[:ID_LENGTH], "hash": digest, "bytes": st.st_size,
-                                     "mtime": st.st_mtime, **read_tags(p), "art": art_id(p)}
-                            changed = True
-                        elif "art" not in entry or "kbps" not in entry:   # cache from an older version
-                            entry = {**entry, **read_tags(p), "art": art_id(p)}
-                            changed = True
-                        served = self._served(p, entry, expected) if offered else None
+                        served = self._served(p, entry, expected)
                     except OSError as e:
                         log.warning("skipping %s: %s", p.name, e.strerror or e)
                         continue
-                    files[key] = entry
-                    known.add(entry["hash"][:ID_LENGTH])
                     if served is None:
-                        pending += 1 if offered else 0
+                        pending += 1
                         continue
                     if served.get("encodeFailed"):
                         failed += 1
                     tracks.append(served)
                     by_id.setdefault(served["id"], served)
-                if not offered:
-                    continue
-                if folder == self.root:
-                    if tracks or not subfolders or self.picked is not None:
+                # The chosen folder's own files are the main playlist; each subfolder is another.
+                if folder == root:
+                    if tracks or not offered_subs or picked is not None:
                         playlists[MAIN_PLAYLIST_ID] = {"name": folder.name, "tracks": tracks}
                 else:
                     playlists[playlist_id(folder.name)] = {"name": folder.name, "tracks": tracks}
@@ -222,7 +256,8 @@ class Library:
                 self._files = files
                 self._save_cache()
             self._playlists, self._by_id = playlists, by_id
-            self._last_scan = time.monotonic()
+            if gen == self._gen:            # settings changed mid-scan: scan again next time
+                self._last_scan = time.monotonic()
             self.pending, self.failed = pending, failed
             if self._queue:
                 self._start_workers()
@@ -251,6 +286,7 @@ class Library:
                 self._queue.clear()
                 self._queued.clear()
                 self._failed.clear()
+            self._gen += 1
             self._last_scan = 0.0
 
     # --- encoding --------------------------------------------------------------
@@ -260,7 +296,7 @@ class Library:
         setting is being made, a copy from an earlier setting stands in, so the watch keeps the
         song meanwhile. None when there is no copy yet."""
         base = {**entry, "path": str(path), "file": str(path)}
-        if self.encoder is None or not self.encoder.needed(path, entry.get("kbps")):
+        if self.encoder is None or not self.encoder.needed(entry.get("kbps")):
             return base
         out = self.encoded_dir / f"{entry['hash'][:ID_LENGTH]}-{self.encoder.name}{self.encoder.suffix}"
         expected.add(out)
@@ -375,9 +411,14 @@ class Library:
             out.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(suffix=".img", dir=out.parent, delete=False) as src:
                 src.write(found[0])
+            tmp = out.with_name(f".{out.name}.{threading.get_ident()}.jpg")
             try:
-                subprocess.run(["sips", "-Z", str(size), "-s", "format", "jpeg", src.name, "--out", str(out)],
+                # Written beside the final name, then moved into place, so a request at the same
+                # time never reads a half-written image.
+                subprocess.run(["sips", "-Z", str(size), "-s", "format", "jpeg", src.name, "--out", str(tmp)],
                                check=True, capture_output=True)
+                tmp.replace(out)
             finally:
                 Path(src.name).unlink(missing_ok=True)
+                tmp.unlink(missing_ok=True)
         return out.read_bytes(), "image/jpeg"

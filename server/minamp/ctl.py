@@ -18,7 +18,6 @@ Errors print {"error": "..."} and exit 1.
 import argparse
 import json
 import os
-import plistlib
 import shutil
 import subprocess
 import sys
@@ -28,7 +27,8 @@ from pathlib import Path
 
 from . import config as config_mod
 from . import drift, encode
-from .library import (CONTENT_TYPES, MAIN_PLAYLIST_ID, file_hash, playlist_id, read_tags, served_id)
+from .library import (CONTENT_TYPES, MAIN_PLAYLIST_ID, file_hash, music_folders, playlist_id, read_tags,
+                      served_id)
 
 AGENTS = {"server": "local.minamp.server", "caddy": "local.minamp.caddy"}
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
@@ -83,15 +83,6 @@ def server(action: str) -> dict:
         raise CtlError(f"unknown action {action!r}")
     time.sleep(1)
     return {name: agent_state(label) for name, label in AGENTS.items()}
-
-
-def server_dir() -> Path:
-    """The server folder the launchd agent runs from (install.sh writes it into the plist)."""
-    try:
-        with (LAUNCH_AGENTS / f"{AGENTS['server']}.plist").open("rb") as f:
-            return Path(plistlib.load(f)["ProgramArguments"][0]).parent.parent
-    except (OSError, KeyError, IndexError, plistlib.InvalidFileException):
-        return Path(__file__).resolve().parent.parent
 
 
 # --- server.toml ---------------------------------------------------------------
@@ -250,10 +241,12 @@ def _folders(cfg) -> list:
     root = cfg.music_root
     if not root.is_dir():
         return []
-    subs = sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")),
-                  key=lambda p: p.name.lower())
+    subs = music_folders(root)
     out = []
-    if _music_files(root) or not subs:
+    # The same rule as the library: the main playlist shows when it has songs, when there are no
+    # subfolders, or when it is picked by name.
+    picked = cfg.playlists is not None and root.name.casefold() in {n.casefold() for n in cfg.playlists}
+    if _music_files(root) or not subs or picked:
         out.append({"name": root.name, "path": str(root), "id": MAIN_PLAYLIST_ID, "main": True})
     out += [{"name": p.name, "path": str(p), "id": playlist_id(p.name), "main": False} for p in subs]
     return out
@@ -318,7 +311,7 @@ def tracks(cfg, name: str) -> dict:
         else:
             tags = read_tags(p)
             digest, kbps = file_hash(p), tags.get("kbps", 0)
-        encoded = enc is not None and enc.needed(p, kbps)
+        encoded = enc is not None and enc.needed(kbps)
         files.append({"title": tags.get("title") or p.stem, "artist": tags.get("artist", ""),
                       "path": str(p), "id": served_id(digest, enc.name if encoded else None)})
 

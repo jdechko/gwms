@@ -63,10 +63,10 @@ class ResolveTest(unittest.TestCase):
 
     def test_needed(self):
         e = encode.resolve("flame:96", self.flame, self.lame)
-        self.assertTrue(e.needed(Path("a.m4a"), 256))
-        self.assertTrue(e.needed(Path("a.mp3"), 320))
-        self.assertTrue(e.needed(Path("a.mp3"), None))
-        self.assertFalse(e.needed(Path("a.mp3"), 128))     # within 32 kbps: leave it alone
+        self.assertTrue(e.needed(256))
+        self.assertTrue(e.needed(320))
+        self.assertTrue(e.needed(None))
+        self.assertFalse(e.needed(128))     # within 32 kbps: leave it alone
 
 
 class CopyEncoder(encode.Encoder):
@@ -125,10 +125,10 @@ class LibraryEncodeTest(unittest.TestCase):
 
     def test_needed_by_bitrate_for_mp3_and_m4a(self):
         e = encode.Encoder("x", "/bin/true", [], 96)
-        self.assertFalse(e.needed(Path("a.mp3"), 128))
-        self.assertFalse(e.needed(Path("a.m4a"), 96))
-        self.assertTrue(e.needed(Path("a.m4a"), 256))
-        self.assertTrue(e.needed(Path("a.m4a"), 0))       # unknown bitrate: encode
+        self.assertFalse(e.needed(128))
+        self.assertFalse(e.needed(96))
+        self.assertTrue(e.needed(256))
+        self.assertTrue(e.needed(0))       # unknown bitrate: encode
 
     def test_small_mp3_served_as_is(self):
         shutil.copy(FIXTURES / "one.mp3", self.root / "one.mp3")     # tiny file: low bitrate

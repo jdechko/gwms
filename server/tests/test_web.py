@@ -76,6 +76,10 @@ class SignInTest(WebTest):
         self.assertIn(b"MinAmp", data)
         self.assertNotIn(PASSWORD.encode(), data)
         self.assertNotIn(TOKEN.encode(), data)
+        self.assertNotIn("unsafe-inline", r.getheader("Content-Security-Policy").split("script-src")[1].split(";")[0])
+        r, js = self.request("GET", "/web/app.js")
+        self.assertEqual((r.status, r.getheader("Content-Type").split(";")[0]), (200, "text/javascript"))
+        self.assertIn(b"/web/api/status", js)
 
     def test_api_needs_a_session(self):
         r, _ = self.request("GET", "/web/api/status")

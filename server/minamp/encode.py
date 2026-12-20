@@ -48,7 +48,7 @@ class Encoder:
     target_kbps: int
     suffix: str = ".mp3"   # ".m4a" for AAC
 
-    def needed(self, path: Path, kbps) -> bool:
+    def needed(self, kbps) -> bool:
         """False for an mp3 or m4a that is already about this size or smaller: re-encoding it
         would only lose quality."""
         return not kbps or kbps > self.target_kbps + 32
