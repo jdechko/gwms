@@ -231,6 +231,27 @@ class LibraryEncodeTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(len(list((self.cache / "encoded").glob("*.mp3"))), 2)
 
+    def test_turning_a_playlist_off_keeps_its_copies(self):
+        sub = self.root / "Run"
+        sub.mkdir()
+        shutil.copy(FIXTURES / "two.m4a", sub / "run.m4a")
+        with (sub / "run.m4a").open("ab") as f:
+            f.write(b"x")
+        enc = CopyEncoder()
+        lib = Library(self.root, self.cache, min_interval=0, encoder=enc)
+        lib.wait_for_encoding()
+        self.assertEqual(len(list((self.cache / "encoded").glob("*.mp3"))), 2)
+        lib.reconfigure(self.root, ["music"], enc)          # Run turned off
+        lib.wait_for_encoding()
+        self.assertEqual({p["name"] for p in lib.playlists()}, {"music"})
+        self.assertEqual(len(list((self.cache / "encoded").glob("*.mp3"))), 2)
+        lib.reconfigure(self.root, None, enc)               # and on again: nothing to encode
+        lib.wait_for_encoding()
+        self.assertEqual((enc.calls, lib.pending), (2, 0))
+        (sub / "run.m4a").unlink()                          # a removed song's copy does go
+        lib.wait_for_encoding()
+        self.assertEqual(len(list((self.cache / "encoded").glob("*.mp3"))), 1)
+
     def test_reconfigure_applies_new_settings(self):
         sub = self.root / "Run"
         sub.mkdir()

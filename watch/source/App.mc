@@ -3,6 +3,7 @@ import Toybox.Communications;
 import Toybox.Lang;
 import Toybox.Media;
 import Toybox.System;
+import Toybox.Timer;
 import Toybox.WatchUi;
 
 class MinAmpApp extends Application.AudioContentProviderApp {
@@ -30,7 +31,11 @@ class MinAmpApp extends Application.AudioContentProviderApp {
 
 // The app's one screen: playlists to play, then "Sync now" and the last sync's result.
 // Rebuilt each time it is shown, so it is current when you come back from a sync.
+// Left alone for IDLE_MS, it closes, so the watch goes back to the watch face.
 class MainMenu extends WatchUi.Menu2 {
+
+    const IDLE_MS = 120000;
+    private var _idle as Timer.Timer?;
 
     function initialize() {
         Menu2.initialize({:title => "MinAmp"});
@@ -41,6 +46,18 @@ class MainMenu extends WatchUi.Menu2 {
         Menu2.onShow();
         while (getItem(0) != null) { deleteItem(0); }
         fill();
+        if (_idle == null) { _idle = new Timer.Timer(); }
+        (_idle as Timer.Timer).stop();
+        (_idle as Timer.Timer).start(method(:onIdle), IDLE_MS, false);
+    }
+
+    function onHide() as Void {
+        if (_idle != null) { (_idle as Timer.Timer).stop(); }
+        Menu2.onHide();
+    }
+
+    function onIdle() as Void {
+        System.exit();
     }
 
     private function fill() as Void {

@@ -167,13 +167,17 @@ class Library:
                 return
             files, playlists, by_id, changed = {}, {}, {}, False
             expected, pending, failed = set(), 0, 0
-            subfolders = sorted(p for p in _list_dir(self.root) if p.is_dir() and not p.name.startswith(".")) \
+            known = set()       # short hashes of every song in the music folder, offered or not
+            all_subfolders = sorted(p for p in _list_dir(self.root) if p.is_dir() and not p.name.startswith(".")) \
                 if self.root.is_dir() else []
-            if self.picked is not None:
-                subfolders = [p for p in subfolders if p.name.casefold() in self.picked]
+            subfolders = [p for p in all_subfolders if self.picked is None or p.name.casefold() in self.picked]
             main = self.root.is_dir() and (self.picked is None or self.root.name.casefold() in self.picked)
             # The chosen folder's own files are the main playlist; each subfolder is another one.
-            for folder in ([self.root] if main else []) + subfolders:
+            # Folders not offered are still scanned, so their encoded copies stay in the cache:
+            # turning a playlist off and on again doesn't encode it all over again.
+            folders = ([self.root] if self.root.is_dir() else []) + all_subfolders
+            for folder in folders:
+                offered = folder in subfolders or (folder == self.root and main)
                 tracks = []
                 for p in sorted(_list_dir(folder), key=lambda x: x.name.lower()):
                     if p.name.startswith(".") or p.suffix.lower() not in CONTENT_TYPES:
@@ -194,18 +198,21 @@ class Library:
                         elif "art" not in entry or "kbps" not in entry:   # cache from an older version
                             entry = {**entry, **read_tags(p), "art": art_id(p)}
                             changed = True
-                        served = self._served(p, entry, expected)
+                        served = self._served(p, entry, expected) if offered else None
                     except OSError as e:
                         log.warning("skipping %s: %s", p.name, e.strerror or e)
                         continue
                     files[key] = entry
+                    known.add(entry["hash"][:ID_LENGTH])
                     if served is None:
-                        pending += 1
+                        pending += 1 if offered else 0
                         continue
                     if served.get("encodeFailed"):
                         failed += 1
                     tracks.append(served)
                     by_id.setdefault(served["id"], served)
+                if not offered:
+                    continue
                 if folder == self.root:
                     if tracks or not subfolders or self.picked is not None:
                         playlists[MAIN_PLAYLIST_ID] = {"name": folder.name, "tracks": tracks}
@@ -220,7 +227,7 @@ class Library:
             if self._queue:
                 self._start_workers()
             elif self.encoder is not None and self._active == 0:
-                self._remove_unused(expected)
+                self._remove_unused(expected, known)
 
     def watch_folder(self, interval: float = 30.0):
         """Rescans every `interval` seconds in a background thread, so songs added to the folder
@@ -308,12 +315,18 @@ class Library:
                 self._queued.discard(out)
                 self._last_scan = 0.0       # list the new copy on the next request
 
-    def _remove_unused(self, expected: set):
-        """Deletes encoded copies no song needs any more (removed songs, old settings)."""
+    def _remove_unused(self, expected: set, known: set):
+        """Deletes encoded copies no song needs any more: songs removed from the music folder,
+        and copies made with an earlier setting. Copies of songs in folders that aren't offered
+        right now are kept."""
         if not self.encoded_dir.is_dir():
             return
+        current = self.encoder.name if self.encoder else None
         for f in [*self.encoded_dir.glob("*.mp3"), *self.encoded_dir.glob("*.m4a")]:
-            if f not in expected:
+            if f in expected:
+                continue
+            short, _, name = f.stem.partition("-")
+            if name != current or short not in known:
                 f.unlink(missing_ok=True)
         for d in self.encoded_dir.glob("tmp*"):      # left by an encode the server was stopped during
             if d.is_dir():
