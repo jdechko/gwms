@@ -34,7 +34,7 @@ class MinAmpApp extends Application.AudioContentProviderApp {
 // Left alone for IDLE_MS, it closes, so the watch goes back to the watch face.
 class MainMenu extends WatchUi.Menu2 {
 
-    const IDLE_MS = 120000;
+    const IDLE_MS = 30000;
     private var _idle as Timer.Timer?;
 
     function initialize() {
