@@ -49,6 +49,7 @@ class MainMenu extends WatchUi.Menu2 {
         if (_idle == null) { _idle = new Timer.Timer(); }
         (_idle as Timer.Timer).stop();
         (_idle as Timer.Timer).start(method(:onIdle), IDLE_MS, false);
+        System.println("minamp: menu shown, idle timer started");
     }
 
     function onHide() as Void {
@@ -56,8 +57,11 @@ class MainMenu extends WatchUi.Menu2 {
         Menu2.onHide();
     }
 
+    // System.exit() didn't close the menu on a Forerunner 965 (the music app keeps the provider
+    // running), so the menu pops itself instead.
     function onIdle() as Void {
-        System.exit();
+        System.println("minamp: menu idle, closing");
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
     }
 
     private function fill() as Void {
