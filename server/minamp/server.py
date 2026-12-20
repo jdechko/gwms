@@ -358,6 +358,7 @@ def main(argv=None):
     log.info("encoding: %s", f"{encoder.name} ({encoder.binary})" if encoder else "off (original files)")
     library = Library(cfg.music_root, cfg.cache_dir, encoder=encoder, playlists=cfg.playlists)
     library.refresh(force=True)
+    library.watch_folder()
     server = make_server(cfg, library, cfg_path=args.config)
     log.info("started on %s:%d", cfg.host, cfg.port)
     print(f"minamp: serving on {cfg.host}:{cfg.port}", flush=True)

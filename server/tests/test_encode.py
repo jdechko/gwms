@@ -219,6 +219,18 @@ class LibraryEncodeTest(unittest.TestCase):
         finally:
             bad.chmod(0o644)
 
+    def test_songs_added_later_are_encoded_without_a_request(self):
+        lib = Library(self.root, self.cache, min_interval=0, encoder=CopyEncoder())
+        lib.wait_for_encoding()
+        shutil.copy(FIXTURES / "two.m4a", self.root / "new.m4a")
+        with (self.root / "new.m4a").open("ab") as f:
+            f.write(b"x")
+        lib.watch_folder(interval=0.1)
+        deadline = time.monotonic() + 5
+        while len(list((self.cache / "encoded").glob("*.mp3"))) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(list((self.cache / "encoded").glob("*.mp3"))), 2)
+
     def test_reconfigure_applies_new_settings(self):
         sub = self.root / "Run"
         sub.mkdir()

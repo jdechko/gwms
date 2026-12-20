@@ -222,6 +222,18 @@ class Library:
             elif self.encoder is not None and self._active == 0:
                 self._remove_unused(expected)
 
+    def watch_folder(self, interval: float = 30.0):
+        """Rescans every `interval` seconds in a background thread, so songs added to the folder
+        are encoded right away rather than when the watch next asks for them."""
+        def loop():
+            while True:
+                time.sleep(interval)
+                try:
+                    self.refresh()
+                except Exception:
+                    log.exception("background scan failed")
+        threading.Thread(target=loop, name="folder-scan", daemon=True).start()
+
     def reconfigure(self, root, playlists, encoder):
         """Applies changed settings without a restart. The next request rescans."""
         with self._lock:
