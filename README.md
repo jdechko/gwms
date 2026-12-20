@@ -15,7 +15,7 @@ gwms has four parts:
 
 1. Each subfolder of your music folder (default `~/Music/MinAmp`) is a playlist. Files directly in the music folder form one more playlist, named after the folder. You choose which playlists the watch gets.
 2. The server shares them at a hostname such as `minamp.example.com`. A DNS-only record points that name at the Mac's LAN address, and Caddy gets a real certificate through a Cloudflare DNS challenge. Nothing is exposed to the internet.
-3. The server encodes each song once into a cache (your files are never changed) and serves the smaller copy: AAC at 80 kbps by default, with Apple's encoder that comes with macOS.
+3. Within about 30 seconds of a song landing in a folder, the server encodes it once into a cache (your files are never changed), so a sync only copies finished files. It serves the smaller copy: AAC at 80 kbps by default, with Apple's encoder that comes with macOS.
 4. The watch app asks for the playlists, downloads only new songs and removes deleted ones. A song in two playlists is stored once. Then it plays them in the watch's own music player.
 
 The **drift check** compares a playlist folder with the Apple Music playlist of the same name. It lists songs you still need to add, and songs no longer in the playlist, which it moves to the Trash only after you confirm. For songs you bought, matched or uploaded, it can copy the Music app's own file into the folder.

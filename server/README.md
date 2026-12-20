@@ -77,7 +77,7 @@ AAC 80 was picked by ear over FLAME 96, LAME VBR 96 and FLAME 80 on open-ear hea
 
 How it behaves:
 
-- Encoding runs in the background, a few songs at a time, after the server starts or a song is added. A new song appears to the watch once its copy is ready.
+- The server checks the folders every 30 seconds and encodes new songs in the background, a few at a time, so they're ready before the watch syncs. A new song appears to the watch once its copy is ready.
 - While songs are still encoding, the watch deletes nothing; a later sync catches up.
 - After a settings change, each song keeps its old copy until the new one is ready, so the watch swaps copies without a gap.
 - A song that fails to encode is served as the original file, and the log names it.
