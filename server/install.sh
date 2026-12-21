@@ -67,20 +67,8 @@ chmod 600 "$CONF_DIR/secrets.env"
 (
   CF_API_TOKEN=""
   MINAMP_DOMAIN=""
-  while IFS= read -r line || [[ -n $line ]]; do
-    line="${line%$'\r'}"
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    [[ -z "$trimmed" || "$trimmed" == \#* || "$trimmed" != *=* ]] && continue
-    key="${trimmed%%=*}"
-    val="${trimmed#*=}"
-    key="${key%"${key##*[![:space:]]}"}"
-    if [[ ${#val} -ge 2 && ( "$val" == \'*\' || "$val" == \"*\" ) ]]; then
-      val="${val:1:-1}"
-    fi
-    case "$key" in
-      CF_API_TOKEN|MINAMP_DOMAIN) typeset "$key=$val" ;;
-    esac
-  done < "$CONF_DIR/secrets.env"
+  source "$SERVER_DIR/scripts/load-secrets.zsh"
+  load_secrets "$CONF_DIR/secrets.env" CF_API_TOKEN MINAMP_DOMAIN
   [[ -n "$CF_API_TOKEN" && -n "$MINAMP_DOMAIN" && "$MINAMP_DOMAIN" != music.example.com ]]
 ) || { print "Set MINAMP_DOMAIN and CF_API_TOKEN in $CONF_DIR/secrets.env first."; exit 1; }
 

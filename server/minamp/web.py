@@ -235,7 +235,7 @@ def save_upload(cfg, name: str, filename: str, stream, length: int) -> dict:
 def _name(value) -> str:
     """A playlist folder name: one path component."""
     try:
-        return ctl._check_name(value)
+        return ctl._existing_name(value)
     except ctl.CtlError:
         raise ValueError("not a playlist name")
 

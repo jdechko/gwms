@@ -1,5 +1,6 @@
 """Config, auth limiter and drift-check matching."""
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -198,6 +199,38 @@ class SyncLogTest(unittest.TestCase):
             self.assertEqual(len(syncs), 2)
         finally:
             shutil.rmtree(tmp)
+
+
+@unittest.skipUnless(shutil.which("zsh"), "needs zsh")
+class LoadSecretsTest(unittest.TestCase):
+
+    LOADER = Path(__file__).resolve().parent.parent / "scripts" / "load-secrets.zsh"
+
+    def load(self, line):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "secrets.env"
+            env.write_text(line)
+            script = 'source "$1"; load_secrets "$2" KEY; print -rn -- "${KEY-unset}"'
+            return subprocess.run(["zsh", "-fc", script, "-", str(self.LOADER), str(env)],
+                                  capture_output=True, text=True, check=True).stdout
+
+    def test_values(self):
+        cases = {
+            "KEY=abc123": "abc123",
+            "KEY=abc123   # my token": "abc123",
+            "export KEY=abc123": "abc123",
+            "  KEY = abc123 \r\n": "abc123",
+            "KEY='a # b'  # note": "a # b",
+            'KEY="pa$$word;`id`$(id)"': "pa$$word;`id`$(id)",
+            "KEY=pa$word;x#y": "pa$word;x#y",
+            "KEY='abc'def": "'abc'def",
+            "KEY=   # nothing yet": "",
+            "KEY=": "",
+            "# KEY=old": "unset",
+            "OTHER=1": "unset",
+        }
+        for line, want in cases.items():
+            self.assertEqual(self.load(line), want, line)
 
 
 if __name__ == "__main__":

@@ -137,6 +137,37 @@ class AddFilesTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class ExistingFolderTest(unittest.TestCase):
+    """Folders made by hand keep working, whatever the rules for new playlists."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = self.tmp / "MinAmp"
+        self.names = ["-Chill-", "x" * 101, "Linked", "Trailing "]
+        for name in self.names[:2] + self.names[3:]:
+            (self.root / name).mkdir(parents=True)
+        (self.tmp / "external").mkdir()
+        (self.root / "Linked").symlink_to(self.tmp / "external")
+        self.path = self.tmp / "server.toml"
+        self.path.write_text(f'music_root = "{self.root}"\n')
+
+    def test_can_be_picked_and_added_to(self):
+        self.assertEqual(ctl.set_playlists(self.path, self.names, False), {"playlists": self.names})
+        cfg = config_mod.load(self.path, require_token=False)
+        for name in self.names:
+            out = ctl.add_files(cfg, name, [FIXTURES / "one.mp3"])
+            self.assertEqual(out["copied"], [str(self.root / name / "one.mp3")])
+
+    def test_new_folders_still_follow_the_rules(self):
+        for bad in ("-new", "y" * 101, "a\\b", "..", ".hidden", "a/b"):
+            with self.assertRaises(ctl.CtlError, msg=bad):
+                ctl.set_playlists(self.path, ["Fine", bad], False)
+            with self.assertRaises(ctl.CtlError, msg=bad):
+                ctl.new_playlist(self.path, bad)
+        self.assertFalse((self.root / "Fine").exists())
+
+
 class TracksTest(unittest.TestCase):
 
     def setUp(self):

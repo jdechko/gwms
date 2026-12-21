@@ -184,11 +184,15 @@ def set_playlists(cfg_path: Path, names, offer_all: bool) -> dict:
     if offer_all:
         set_toml(cfg_path, "playlists", None)
     else:
-        checked = [_check_name(name) for name in names]
-        for name in checked:
-            if name.casefold() != cfg.music_root.name.casefold():
-                folder = _folder_for(cfg, name)
-                folder.mkdir(parents=True, exist_ok=True)
+        checked, missing = [], []
+        for name in names:
+            folder = _folder_for(cfg, name)
+            if folder != cfg.music_root and not folder.is_dir():
+                name = _check_name(name)
+                missing.append(cfg.music_root / name)
+            checked.append(name)
+        for folder in missing:                  # only once every name has passed
+            folder.mkdir(parents=True, exist_ok=True)
         set_toml(cfg_path, "playlists", checked)
     return {"playlists": None if offer_all else checked}
 
@@ -203,12 +207,17 @@ def set_encode(cfg_path: Path, value: str) -> dict:
     return {"encode": value, "encoder": enc.name if enc else None}
 
 
-def _check_name(name: str) -> str:
-    if not isinstance(name, str):
+def _existing_name(name: str) -> str:
+    """A folder that may already exist: one path component that isn't hidden. Returned as given."""
+    if not isinstance(name, str) or not name.strip() or "/" in name or name.strip().startswith("."):
         raise CtlError(f"not a usable playlist name: {name!r}")
-    name = name.strip()
-    if (not name or "/" in name or "\\" in name or name.startswith(".") or name.startswith("-")
-            or len(name) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in name)):
+    return name
+
+
+def _check_name(name: str) -> str:
+    """The stricter rules for a folder MinAmp is about to create."""
+    name = _existing_name(name).strip()
+    if name.startswith("-") or "\\" in name or len(name) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in name):
         raise CtlError(f"not a usable playlist name: {name!r}")
     return name
 
@@ -240,7 +249,7 @@ def unique_path(folder: Path, filename: str) -> Path:
 
 def add_files(cfg, name: str, paths) -> dict:
     """Copies MP3 and M4A files into a playlist folder; anything else is skipped."""
-    folder = _folder_for(cfg, _check_name(name))
+    folder = _folder_for(cfg, name)
     if not folder.is_dir():
         raise CtlError(f"folder not found: {folder}")
     copied, skipped = [], []
@@ -344,15 +353,12 @@ def status(cfg) -> dict:
 
 
 def _folder_for(cfg, name: str) -> Path:
-    name = _check_name(name)
-    root = cfg.music_root
-    folder = root if name.casefold() == root.name.casefold() else root / name
-    if root.exists():
-        resolved_root = root.resolve()
-        resolved_folder = folder.resolve()
-        if resolved_folder != resolved_root and not resolved_folder.is_relative_to(resolved_root):
-            raise CtlError(f"folder escapes music root: {name!r}")
-    return folder
+    # A single non-hidden component can't lead out of the music folder. A symlinked playlist
+    # folder is the owner's choice (the library serves it), so it isn't resolved here.
+    name = _existing_name(name)
+    if name.casefold() == cfg.music_root.name.casefold():
+        return cfg.music_root
+    return cfg.music_root / name
 
 
 def _hash_cache(cfg) -> dict:

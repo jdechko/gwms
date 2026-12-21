@@ -162,7 +162,7 @@ class ActionsTest(WebTest):
         conn.close()
 
     def test_bad_names_are_refused(self):
-        for bad in ("../etc", "-e evil", " ..", " .hidden"):
+        for bad in ("../etc", "..", " ..", " .hidden"):
             r, _ = self.request("GET", "/web/api/tracks?name=" + urllib.parse.quote(bad), cookie=self.cookie)
             self.assertEqual(r.status, 400, bad)
         r, _ = self.request("POST", "/web/api/get-song", {"name": "Workout", "id": "x; rm"}, cookie=self.cookie)
