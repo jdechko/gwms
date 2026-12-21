@@ -5,6 +5,8 @@ A small macOS app for the Mac that runs MinAmp Server. It lives in the menu bar 
 - start, stop and restart the server
 - choose the music folder and the encoding
 - make playlists and pick which ones the watch gets (each folder in the music folder is a playlist)
+- open a playlist's folder in Finder from its right-click menu
+- turn on launch at login
 - add MP3 and M4A files to a playlist with **Add Songs…** or by dropping them on its page
 - run the drift check, and copy songs you own from the Music app into a playlist's folder
 - see each song's state: in Apple Music, in the folder, on the watch (from the watch's last sync report)
@@ -26,7 +28,7 @@ Or open the project in Xcode and run it.
 
 The first time the app reads your playlists, macOS asks whether MinAmp Server may control Music. Allow it, or the playlist list stays empty. To change it later: System Settings > Privacy & Security > Automation.
 
-To start the app at login: System Settings > General > Login Items, then add MinAmp Server.
+To start the app at login, turn on **Launch at login** on the Server page.
 
 Opening the app while it is running opens its window.
 

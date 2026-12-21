@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -32,6 +33,14 @@ final class Model {
 
     func folder(_ name: String) -> Status.Folder? {
         status?.folders.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Opens a playlist's folder in Finder. The main playlist is the music folder itself.
+    func openFolder(_ name: String) {
+        guard let s = status else { return }
+        let root = URL(fileURLWithPath: s.musicRoot)
+        let main = folder(name)?.main == true
+        NSWorkspace.shared.open(main ? root : root.appendingPathComponent(name, isDirectory: true))
     }
 
     func refresh() async {

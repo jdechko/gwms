@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 enum Page: Hashable {
@@ -19,6 +20,9 @@ struct MainView: View {
                 Section("On the watch") {
                     ForEach(model.picked, id: \.self) { name in
                         Text(name).tag(Page.playlist(name))
+                            .contextMenu {
+                                Button("Open Folder") { model.openFolder(name) }
+                            }
                     }
                 }
             }
@@ -97,6 +101,9 @@ struct ServerView: View {
                     Text("Changing this copies every song to the watch again.")
                         .foregroundStyle(.secondary)
                 }
+                Section("App") {
+                    LaunchAtLogin()
+                }
                 Section("Watch") {
                     LabeledContent("Last sync report") { WatchReportText(report: s.watch) }
                 }
@@ -116,6 +123,33 @@ struct ServerView: View {
         panel.prompt = "Use Folder"
         if panel.runModal() == .OK, let url = panel.url {
             Task { await model.setFolder(url.path) }
+        }
+    }
+}
+
+/// Starts MinAmp Server when you log in.
+struct LaunchAtLogin: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var error: String?
+
+    var body: some View {
+        Toggle("Launch at login", isOn: Binding(
+            get: { status == .enabled || status == .requiresApproval },
+            set: { on in
+                do {
+                    if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                    error = nil
+                } catch {
+                    self.error = error.localizedDescription
+                }
+                status = SMAppService.mainApp.status
+            }))
+        if status == .requiresApproval {
+            Text("Allow MinAmp Server in System Settings > General > Login Items.")
+                .foregroundStyle(.secondary)
+        }
+        if let error {
+            Text(error).foregroundStyle(.red)
         }
     }
 }

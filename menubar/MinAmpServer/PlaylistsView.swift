@@ -25,6 +25,9 @@ struct PlaylistsView: View {
                         }
                     }
                     .disabled(model.busy)
+                    .contextMenu {
+                        Button("Open Folder") { model.openFolder(name) }
+                    }
                 }
                 Button("New Playlist…") {
                     newName = ""
