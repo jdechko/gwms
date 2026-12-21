@@ -51,6 +51,9 @@ class MinAmpSync extends Communications.SyncDelegate {
     // stored list for every song. _haveSet is for lookups; null until plan() runs.
     private var _have as Array<String> = [] as Array<String>;
     private var _haveSet as Dictionary<String, Boolean>? = null;
+    private var _haveDirty as Boolean = false;
+    private var _sinceSave as Number = 0;
+    const HAVE_SAVE_EVERY = 10;
 
     function initialize() {
         SyncDelegate.initialize();
@@ -65,7 +68,7 @@ class MinAmpSync extends Communications.SyncDelegate {
         _base = Store.serverUrl();
         var token = Store.setting("token");
         if (_base.equals("") || token.equals("")) {
-            finish("Set the server URL and token", false);
+            finish("Set an HTTPS server URL and token", false);
             return;
         }
         _token = token;
@@ -76,6 +79,8 @@ class MinAmpSync extends Communications.SyncDelegate {
     // The system may call this on a new delegate after the sync ended; progress is already saved.
     function onStopSync() as Void {
         log("sync stopped");
+        _finished = true;
+        flushHave();
         Communications.cancelAllRequests();
         Communications.notifySyncComplete(null);
     }
@@ -84,6 +89,7 @@ class MinAmpSync extends Communications.SyncDelegate {
     // Response callbacks take two arguments: the watch passes a third only when the request sets :context.
 
     function onPlaylists(code as Number, data as Null or Dictionary or String or ByteArray or PersistedContent.Iterator) as Void {
+        if (_finished) { return; }
         if (code != 200 || !(data instanceof Dictionary)) {
             finish(describe(code), canReport(code));
             return;
@@ -92,6 +98,7 @@ class MinAmpSync extends Communications.SyncDelegate {
         var enc = (data as Dictionary)["encoding"];
         _encoding = enc instanceof Number ? enc : 0;
         var wanted = Store.wantedPlaylists();
+        _lists = [] as Array<Dictionary>;
         for (var i = 0; i < all.size(); i++) {
             var name = all[i]["name"] as String;
             if (wanted.size() == 0 || wanted.indexOf(name.toLower()) >= 0) {
@@ -114,6 +121,7 @@ class MinAmpSync extends Communications.SyncDelegate {
     }
 
     function onPlaylist(code as Number, data as Null or Dictionary or String or ByteArray or PersistedContent.Iterator) as Void {
+        if (_finished) { return; }
         if (code != 200 || !(data instanceof Dictionary)) {
             finish(describe(code), canReport(code));
             return;
@@ -128,12 +136,13 @@ class MinAmpSync extends Communications.SyncDelegate {
                 return;
             }
             log("listing changed, rereading");
+            _lists = [] as Array<Dictionary>;
             _listIdx = 0;
             _listIds = [] as Array<String>;
             _wanted = [] as Array<String>;
             _info = {} as Dictionary<String, Array>;
             _version = null;
-            getPage(0);
+            getJson("/v1/playlists", method(:onPlaylists));
             return;
         }
         _version = version instanceof String ? version : null;
@@ -169,15 +178,16 @@ class MinAmpSync extends Communications.SyncDelegate {
     private function plan() as Void {
         var old = Store.playlists();
         var pls = [] as Array<Array>;
-        var ids = [] as Array<String>;
+        var idSet = {} as Dictionary<String, Boolean>;
         for (var i = 0; i < _lists.size(); i++) {
-            pls.add([_lists[i]["id"], _lists[i]["name"]]);
-            ids.add(_lists[i]["id"] as String);
+            var pid = _lists[i]["id"] as String;
+            pls.add([pid, _lists[i]["name"]]);
+            idSet[pid] = true;
         }
         for (var i = 0; i < old.size(); i++) {
-            if (ids.indexOf(old[i][0]) < 0) { Application.Storage.deleteValue("p:" + old[i][0]); }
+            if (!idSet.hasKey(old[i][0] as String)) { Application.Storage.deleteValue("p:" + old[i][0]); }
         }
-        Application.Storage.setValue("pls", pls);
+        if (!save("pls", pls)) { return; }
 
         var have = Store.have();
         var keep = [] as Array<String>;
@@ -277,6 +287,7 @@ class MinAmpSync extends Communications.SyncDelegate {
 
     private function downloadNext() as Void {
         if (_qIdx >= _queue.size()) {
+            flushHave();
             if (ART_ENABLED) {
                 startArt();
             } else {
@@ -295,15 +306,22 @@ class MinAmpSync extends Communications.SyncDelegate {
     }
 
     function onTrack(code as Number, data as Null or Dictionary or String or ByteArray or PersistedContent.Iterator) as Void {
+        if (_finished) { return; }
         var id = _queue[_qIdx];
         var obj = data as Object?;
         if (code == 200 && obj instanceof Media.ContentRef) {
             var info = _info[id];
             // Keep the ref ID exactly as returned (a Number); a text copy does not match the cache.
-            Application.Storage.setValue("t:" + id, [(obj as Media.ContentRef).getId(), info[0], info[1], info[2]]);
+            if (!save("t:" + id, [(obj as Media.ContentRef).getId(), info[0], info[1], info[2]])) { return; }
             _have.add(id);
             (_haveSet as Dictionary)[id] = true;
-            if (!save("have", _have)) { return; }
+            _haveDirty = true;
+            _sinceSave++;
+            if (_sinceSave >= HAVE_SAVE_EVERY) {
+                if (!save("have", _have)) { return; }
+                _haveDirty = false;
+                _sinceSave = 0;
+            }
             _added++;
         } else if (code == 401 || code == 429) {
             finish(describe(code), false);
@@ -311,6 +329,7 @@ class MinAmpSync extends Communications.SyncDelegate {
         } else if (code == Communications.REQUEST_CANCELLED) {
             // Cancelled (onStopSync ran): stop quietly; progress is already saved.
             log("track " + id + " cancelled");
+            flushHave();
             _finished = true;
             return;
         } else if (code == Communications.STORAGE_FULL) {
@@ -346,23 +365,26 @@ class MinAmpSync extends Communications.SyncDelegate {
     private function startArt() as Void {
         var have = Store.have();
         var needed = [] as Array<String>;
+        var neededSet = {} as Dictionary<String, Boolean>;
         for (var i = 0; i < have.size(); i++) {
             var id = have[i];
             var t = Store.track(id);
             var art = _info.hasKey(id) ? _info[id][5] : null;
             if (t == null || !(art instanceof String) || (art as String).equals("")) { continue; }
-            Application.Storage.setValue("r:" + t[0], art);
-            if (needed.indexOf(art) < 0) {
-                needed.add(art as String);
-                if (Application.Storage.getValue("a:" + art) == null) { _artQueue.add([art, id]); }
+            var artStr = art as String;
+            Application.Storage.setValue("r:" + t[0], artStr);
+            if (!neededSet.hasKey(artStr)) {
+                neededSet[artStr] = true;
+                needed.add(artStr);
+                if (Application.Storage.getValue("a:" + artStr) == null) { _artQueue.add([artStr, id]); }
             }
         }
         var stored = Application.Storage.getValue("arts");
         var old = stored != null ? stored as Array<String> : [] as Array<String>;
         for (var i = 0; i < old.size(); i++) {
-            if (needed.indexOf(old[i]) < 0) { Application.Storage.deleteValue("a:" + old[i]); }
+            if (!neededSet.hasKey(old[i])) { Application.Storage.deleteValue("a:" + old[i]); }
         }
-        Application.Storage.setValue("arts", needed);
+        save("arts", needed);
         log("art: " + _artQueue.size() + " to fetch");
         nextArt();
     }
@@ -379,6 +401,7 @@ class MinAmpSync extends Communications.SyncDelegate {
     }
 
     function onArt(code as Number, data as WatchUi.BitmapResource or Graphics.BitmapReference or Null) as Void {
+        if (_finished) { return; }
         var art = _artQueue[_artIdx][0] as String;
         if (code == 200 && data != null) {
             try {
@@ -395,17 +418,34 @@ class MinAmpSync extends Communications.SyncDelegate {
 
     // --- finish: save the result, report to the server, tell the system -------
 
+    private function flushHave() as Void {
+        if (_haveDirty) {
+            try {
+                Application.Storage.setValue("have", _have);
+            } catch (e) {
+                log("save have failed: " + e.getErrorMessage());
+            }
+            _haveDirty = false;
+            _sinceSave = 0;
+        }
+    }
+
     // `report` is false when the server cannot be reached, so no report is attempted.
     private function finish(error as String?, report as Boolean) as Void {
         if (_finished) { return; }
         _finished = true;
+        flushHave();
         _error = error;
         var now = Gregorian.info(Time.now(), Time.FORMAT_SHORT);
-        Application.Storage.setValue("last", {
-            "at" => now.month + "/" + now.day + " " + now.hour.format("%02d") + ":" + now.min.format("%02d"),
-            "error" => error,
-            "added" => _added, "removed" => _removed, "skipped" => _skipped, "failed" => _failed
-        });
+        try {
+            Application.Storage.setValue("last", {
+                "at" => now.month + "/" + now.day + " " + now.hour.format("%02d") + ":" + now.min.format("%02d"),
+                "error" => error,
+                "added" => _added, "removed" => _removed, "skipped" => _skipped, "failed" => _failed
+            });
+        } catch (e) {
+            log("save last failed: " + e.getErrorMessage());
+        }
         log("sync done: " + (error != null ? error : "ok") + ", +" + _added + " -" + _removed);
         if (!report) {
             Communications.notifySyncComplete(error);
@@ -456,13 +496,19 @@ class MinAmpSync extends Communications.SyncDelegate {
         var count = 0;
         var keys = lists.keys();
         for (var i = 0; i < keys.size(); i++) {
+            if (count >= REPORT_IDS && cur.size() > 0) {
+                parts.add(cur);
+                cur = {} as Dictionary<String, Array<String>>;
+                count = 0;
+            }
             var ids = lists[keys[i]] as Array<String>;
             cur[keys[i]] = [] as Array<String>;
+            count++;
             for (var j = 0; j < ids.size(); j++) {
-                if (count == REPORT_IDS) {
+                if (count >= REPORT_IDS) {
                     parts.add(cur);
                     cur = {keys[i] => [] as Array<String>} as Dictionary<String, Array<String>>;
-                    count = 0;
+                    count = 1;
                 }
                 (cur[keys[i]] as Array<String>).add(ids[j]);
                 count++;

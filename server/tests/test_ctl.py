@@ -96,6 +96,28 @@ class TomlEditTest(unittest.TestCase):
             ctl.set_encode(self.path, "ogg:96")
         self.assertNotIn("encode", tomllib.loads(self.path.read_text()))
 
+    def test_multiline_array_and_table_preserved(self):
+        self.path.write_text(
+            'playlists = [\n  "Workout",\n  "Chill",\n]\n\n[extra]\nfoo = "bar"\n'
+        )
+        ctl.set_toml(self.path, "playlists", ["Run"])
+        ctl.set_toml(self.path, "encode", "original")
+        data = tomllib.loads(self.path.read_text())
+        self.assertEqual(data["playlists"], ["Run"])
+        self.assertEqual(data["encode"], "original")
+        self.assertEqual(data["extra"]["foo"], "bar")
+
+    def test_leading_dash_and_padded_dot_names_refused(self):
+        for bad in ("-e evil", " ..", " .hidden", "bad\nname", "a\\b"):
+            with self.assertRaises(ctl.CtlError, msg=bad):
+                ctl._check_name(bad)
+
+    def test_osa_passes_double_dash(self):
+        fake = mock.Mock(returncode=0, stdout="ok\n", stderr="")
+        with mock.patch("minamp.ctl.subprocess.run", return_value=fake) as run:
+            ctl._osa("on run argv\nend run", "-e", "123")
+        self.assertEqual(run.call_args[0][0][3:], ["--", "-e", "123"])
+
 
 class AddFilesTest(unittest.TestCase):
 

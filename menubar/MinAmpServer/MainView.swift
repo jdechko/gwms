@@ -41,7 +41,7 @@ struct MainView: View {
         }
         // The status is polled only while this window is open.
         .onAppear {
-            model.interval = 5
+            model.interval = 15
             model.startPolling()
             Task { await model.loadChoices() }
         }

@@ -76,6 +76,15 @@ class GuardTest(unittest.TestCase):
         self.guard.check("Bearer secret-token", "d")
         self.assertEqual(self.guard._failures, {})
 
+    def test_ipv6_grouped_by_64_prefix_and_bounded(self):
+        for i in range(auth.MAX_FAILURES):
+            self.guard.check("Bearer nope", f"2001:db8:1:2::{i + 1}")
+        self.assertEqual(self.guard.check("Bearer secret-token", "2001:db8:1:2::9999"), "blocked")
+        self.assertEqual(self.guard.check("Bearer secret-token", "2001:db8:1:3::1"), "ok")
+        for i in range(auth.MAX_CLIENTS + 50):
+            self.guard.check("Bearer nope", f"client-{i}")
+        self.assertLessEqual(len(self.guard._failures), auth.MAX_CLIENTS)
+
 
 class DriftTest(unittest.TestCase):
 
@@ -111,6 +120,49 @@ class DriftTest(unittest.TestCase):
         self.assertEqual([s["title"] for s in missing], ["Hello"])
         self.assertEqual([f["path"] for f in extra], ["/m/04.m4a", "/m/05.m4a"])
 
+    def test_artist_match_uses_word_boundaries(self):
+        self.assertFalse(drift._artists_match("Air", "Fairport Convention"))
+        self.assertTrue(drift._artists_match("Air", "Air & Friends"))
+
+    def test_parse_tracks_output_handles_tabs_and_newlines(self):
+        raw = (
+            f"Art\tist{drift._US}Title\n--files--{drift._US}ID1{drift._US}matched{drift._RS}"
+            f"{drift._GS}"
+            f"ID1{drift._US}/Music/track\t1.m4a{drift._RS}"
+        )
+        songs = drift._parse_tracks_output(raw)
+        self.assertEqual(len(songs), 1)
+        self.assertEqual(songs[0]["artist"], "Art\tist")
+        self.assertEqual(songs[0]["title"], "Title\n--files--")
+        self.assertEqual(songs[0]["file"], "/Music/track\t1.m4a")
+        self.assertTrue(songs[0]["canGet"])
+
+    def test_read_playlist_terminates_osascript_options(self):
+        from unittest import mock
+        fake = mock.Mock(returncode=0, stdout=drift._GS, stderr="")
+        with mock.patch("minamp.drift.subprocess.run", return_value=fake) as run:
+            drift.read_playlist("-e evil")
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[:3], ["osascript", "-e", drift._TRACKS_SCRIPT])
+        self.assertEqual(cmd[3:], ["--", "-e evil"])
+
+    def test_cli_uses_playlist_subfolder_and_refuses_empty_trash(self):
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            root = tmp / "MinAmp"
+            (root / "Workout").mkdir(parents=True)
+            shutil.copy(FIXTURES / "one.mp3", root / "Workout" / "01 One.mp3")
+            cfg_path = tmp / "server.toml"
+            cfg_path.write_text(f'music_root = "{root}"\n')
+            with mock.patch.object(drift, "read_playlist", return_value=[]), \
+                    mock.patch.object(drift, "move_to_trash") as trash:
+                with self.assertRaises(SystemExit):
+                    drift.main(["Workout", "--remove", "--config", str(cfg_path)])
+                trash.assert_not_called()
+        finally:
+            shutil.rmtree(tmp)
+
     def test_duplicates_match_once(self):
         playlist = [{"artist": "A", "title": "Song"}, {"artist": "A", "title": "Song"}]
         folder = [{"artist": "A", "title": "Song", "path": "/m/1.mp3"}]
@@ -124,6 +176,26 @@ class DriftTest(unittest.TestCase):
             (tmp / "cover.jpg").write_bytes(b"x")
             files = drift.read_folder(tmp)
             self.assertEqual([(f["artist"], f["title"]) for f in files], [("Test Artist", "Test Song One")])
+        finally:
+            shutil.rmtree(tmp)
+
+
+class SyncLogTest(unittest.TestCase):
+
+    def test_ignores_web_requests_and_splits_failed_retries(self):
+        from minamp import synclog
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            log = tmp / "server.log"
+            log.write_text(
+                "2026-12-20 10:00:00,000 GET /v1/playlists 200 100 5ms\n"
+                "2026-12-20 10:00:01,000 GET /v1/tracks/0123456789abcdef 500 50 10ms\n"
+                "2026-12-20 10:00:02,000 GET /web/api/status 200 200 5ms\n"
+                "2026-12-20 10:00:03,000 GET /v1/playlists 200 100 5ms\n"
+                "2026-12-20 10:00:04,000 POST /v1/watch/state 200 10 2ms\n"
+            )
+            syncs = synclog.split_syncs(list(synclog.parse(log)))
+            self.assertEqual(len(syncs), 2)
         finally:
             shutil.rmtree(tmp)
 

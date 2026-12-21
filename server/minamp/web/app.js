@@ -1,5 +1,5 @@
 "use strict";
-const state = { tab: "playlists", playlist: null, status: null, encoders: null, tracks: {}, drift: {} };
+const state = { tab: "playlists", playlist: null, status: null, encoders: null, tracks: {}, drift: {}, getting: new Set(), savingPlaylists: false };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -16,7 +16,12 @@ async function api(path, body) {
     throw new Error("Server unreachable. Are you on your home Wi-Fi?");
   }
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401 && path !== "/web/login") { showLogin(); throw new Error(""); }
+  if (r.status === 401 && path !== "/web/login") {
+    showLogin();
+    const err = new Error("");
+    err.signedOut = true;
+    throw err;
+  }
   if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
   return data;
 }
@@ -77,7 +82,10 @@ async function waitForRestart(message) {
   await new Promise((r) => setTimeout(r, 2500));
   for (let i = 0; i < 20; i++) {
     try { await refreshStatus(); setBusy(null); render(); return; }
-    catch (e) { await new Promise((r) => setTimeout(r, 1000)); }
+    catch (e) {
+      if (e && e.signedOut) { setBusy(null); return; }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
   }
   setBusy(null);
   showError(new Error("The server hasn't come back. Check it on the Mac."));
@@ -111,7 +119,7 @@ function renderPlaylists() {
         <div class="ellipsis">${esc(f.name)}</div>
         <div class="sub">${f.tracks} in folder${f.onWatch ? ` · ${f.onWatch} on watch` : ""}</div>
       </div>
-      <label class="switch"><input type="checkbox" data-pick="${i}" ${isPicked(f.name) ? "checked" : ""}><span></span></label>
+      <label class="switch"><input type="checkbox" data-pick="${i}" ${isPicked(f.name) ? "checked" : ""} ${state.savingPlaylists ? "disabled" : ""}><span></span></label>
     </div>`).join("");
   $("view").innerHTML = `
     <section>
@@ -129,7 +137,7 @@ function renderPlaylists() {
     const name = (prompt("Name for the new playlist:") || "").trim();
     if (!name) return;
     try {
-      const out = await api("/web/api/new-playlist", { name });
+      await api("/web/api/new-playlist", { name });
       showError(null);
       await refreshStatus(); render();
     } catch (e) { showError(e); }
@@ -139,21 +147,31 @@ function renderPlaylists() {
     render();
   });
   document.querySelectorAll("[data-pick]").forEach((el) => el.onchange = async () => {
+    if (state.savingPlaylists) { el.checked = !el.checked; return; }
+    state.savingPlaylists = true;
+    document.querySelectorAll("[data-pick]").forEach((cb) => { cb.disabled = true; });
     const name = s.folders[+el.dataset.pick].name;
     const names = picked().filter((p) => p.toLowerCase() !== name.toLowerCase());
     if (el.checked) names.push(name);
     try {
       await api("/web/api/playlists", { names });
       showError(null);
-      await refreshStatus(); render();
+      await refreshStatus();
     } catch (e) { showError(e); el.checked = !el.checked; }
+    finally { state.savingPlaylists = false; }
+    if (state.tab === "playlists" && !state.playlist) render();
   });
 }
 
 function reportText(w) {
   if (!w || !(w.receivedAt || w.syncedAt)) return "None yet";
   const d = new Date(w.receivedAt || w.syncedAt);
+  if (Number.isNaN(d.getTime())) return "None yet";
   return esc(d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) + (w.result ? `, ${w.result}` : ""));
+}
+
+function isViewingPlaylist(name) {
+  return state.tab === "playlists" && state.playlist === name;
 }
 
 async function renderPlaylist(name) {
@@ -165,7 +183,7 @@ async function renderPlaylist(name) {
       state.tracks[name] = await api("/web/api/tracks?name=" + encodeURIComponent(name));
       showError(null);
     } catch (e) { showError(e); return; }
-    if (state.playlist === name) renderPlaylist(name);
+    if (isViewingPlaylist(name)) renderPlaylist(name);
     return;
   }
   const inFolder = t.songs.filter((s) => s.inFolder).length;
@@ -182,11 +200,14 @@ async function renderPlaylist(name) {
       : d.extra.length
       ? `<div class="row"><div class="main"><div><b>Not in the Apple Music playlist: ${d.extra.length}</b></div><div class="sub">${d.extra.map((p) => esc(p.split("/").pop())).join(", ")}</div></div>
           <button class="btn small secondary" id="trash">Move to Trash</button></div>` : "";
-    const missing = d.missing.map((m, i) => `
+    const missing = d.missing.map((m, i) => {
+      const busy = state.getting.has(`${name}\0${m.id}`);
+      return `
       <div class="row">
         <div class="main"><div class="ellipsis">${esc(m.title)}</div><div class="sub ellipsis">${esc(m.artist)}</div></div>
-        ${m.canGet ? `<button class="btn small" data-get="${i}">Get</button>` : ""}
-      </div>`).join("");
+        ${m.canGet ? `<button class="btn small" data-get="${i}" ${busy ? "disabled" : ""}>${busy ? "Getting…" : "Get"}</button>` : ""}
+      </div>`;
+    }).join("");
     driftHtml = `
       <section>
         <div class="label">Drift check</div>
@@ -228,12 +249,12 @@ async function renderPlaylist(name) {
   $("reload").onclick = async () => {
     delete state.tracks[name];
     try { await refreshStatus(); } catch (e) {}
-    renderPlaylist(name);
+    if (isViewingPlaylist(name)) renderPlaylist(name);
   };
   $("add").onclick = () => $("files").click();
   $("files").onchange = async (ev) => {
     const files = [...ev.target.files];
-    let added = 0;
+    ev.target.value = "";
     const failed = [];
     for (let i = 0; i < files.length; i++) {
       setBusy(`Uploading ${i + 1} of ${files.length}: ${files[i].name}`);
@@ -246,14 +267,13 @@ async function renderPlaylist(name) {
         const data = await r.json().catch(() => ({}));
         if (r.status === 401) { setBusy(null); showLogin(); return; }
         if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
-        added++;
       } catch (e) { failed.push(e.message === "Failed to fetch" ? `${files[i].name}: upload failed` : e.message); }
     }
     setBusy(null);
     showError(failed.length ? new Error(failed.join("; ")) : null);
     delete state.tracks[name];
     try { await refreshStatus(); } catch (e) {}
-    renderPlaylist(name);
+    if (isViewingPlaylist(name)) renderPlaylist(name);
   };
   if ($("drift")) $("drift").onclick = async () => {
     $("drift").disabled = true;
@@ -264,7 +284,7 @@ async function renderPlaylist(name) {
       showError(null);
     } catch (e) { showError(e); }
     setBusy(null);
-    renderPlaylist(name);
+    if (isViewingPlaylist(name)) renderPlaylist(name);
   };
   if ($("trash")) $("trash").onclick = async () => {
     if (!confirm(`Move ${d.extra.length} file(s) from ${name} to the Trash on the Mac?`)) return;
@@ -276,7 +296,7 @@ async function renderPlaylist(name) {
       showError(null);
     } catch (e) { showError(e); }
     setBusy(null);
-    renderPlaylist(name);
+    if (isViewingPlaylist(name)) renderPlaylist(name);
   };
   if ($("copy")) $("copy").onclick = async () => {
     const text = d.missing.map((m) => `${m.artist} - ${m.title}`).join("\n");
@@ -285,15 +305,23 @@ async function renderPlaylist(name) {
   };
   document.querySelectorAll("[data-get]").forEach((el) => el.onclick = async () => {
     const m = d.missing[+el.dataset.get];
+    const key = `${name}\0${m.id}`;
+    if (state.getting.has(key)) return;
+    state.getting.add(key);
     el.disabled = true;
     el.textContent = "Getting…";
     try {
       await api("/web/api/get-song", { name, id: m.id });
-      d.missing = d.missing.filter((x) => x.id !== m.id);
+      const cur = state.drift[name];
+      if (cur) cur.missing = cur.missing.filter((x) => x.id !== m.id);
       delete state.tracks[name];
       showError(null);
-    } catch (e) { showError(new Error(`${m.title}: ${e.message}`)); el.disabled = false; el.textContent = "Get"; return; }
-    renderPlaylist(name);
+    } catch (e) {
+      showError(new Error(`${m.title}: ${e.message}`));
+    } finally {
+      state.getting.delete(key);
+    }
+    if (isViewingPlaylist(name)) renderPlaylist(name);
   });
 }
 

@@ -9,7 +9,8 @@ final class Model {
     var musicPlaylists: [String] = []
     var musicError: String?
     var error: String?
-    var busy = false
+    private var busyCount = 0
+    var busy: Bool { busyCount > 0 }
 
     private var polling: Task<Void, Never>?
     /// Seconds between status checks: often while the window is open, rarely otherwise.
@@ -38,6 +39,8 @@ final class Model {
         do {
             status = try await Ctl.run(Status.self, "status")
             error = nil
+        } catch is CancellationError {
+            return
         } catch {
             self.error = error.localizedDescription
         }
@@ -46,12 +49,16 @@ final class Model {
     func loadChoices() async {
         do {
             encoders = try await Ctl.run(Encoders.self, "encoders").encoders
+        } catch is CancellationError {
+            return
         } catch {
             self.error = error.localizedDescription
         }
         do {
             musicPlaylists = try await Ctl.run(MusicPlaylists.self, "music-playlists").playlists
             musicError = nil
+        } catch is CancellationError {
+            return
         } catch {
             musicError = error.localizedDescription
         }
@@ -74,11 +81,17 @@ final class Model {
 
     /// Runs a changing command, then reloads the status.
     func perform(_ args: String...) async {
-        busy = true
-        defer { busy = false }
+        await perform(args)
+    }
+
+    private func perform(_ args: [String]) async {
+        busyCount += 1
+        defer { busyCount -= 1 }
         do {
             _ = try await Ctl.run(Ignored.self, args)
             error = nil
+        } catch is CancellationError {
+            return
         } catch {
             self.error = error.localizedDescription
         }
@@ -86,21 +99,13 @@ final class Model {
     }
 
     func server(_ action: String) async { await perform("server", action) }
-    func newPlaylist(_ name: String) async { await perform("new-playlist", name) }
-    func setFolder(_ path: String) async { await perform("set-folder", path) }
-    func setEncode(_ value: String) async { await perform("set-encode", value) }
+    func newPlaylist(_ name: String) async { await perform("new-playlist", "--", name) }
+    func setFolder(_ path: String) async { await perform("set-folder", "--", path) }
+    func setEncode(_ value: String) async { await perform("set-encode", "--", value) }
 
     func setPicked(_ name: String, _ on: Bool) async {
         var names = picked.filter { $0.caseInsensitiveCompare(name) != .orderedSame }
         if on { names.append(name) }
-        busy = true
-        defer { busy = false }
-        do {
-            _ = try await Ctl.run(Ignored.self, ["set-playlists"] + names)
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
-        }
-        await refresh()
+        await perform(["set-playlists", "--"] + names)
     }
 }

@@ -39,7 +39,10 @@ MIN_FREE = 1 << 30          # an upload must leave at least 1 GB free on the Mac
 class WebAuth:
     def __init__(self, password: str, clock=time.time):
         self.enabled = bool(password)
-        self._key = hashlib.sha256(b"minamp-web-session:" + password.encode("utf-8")).digest()
+        # Stateless KDF: survives restarts and invalidates all cookies if the password changes,
+        # while making offline cracking from a leaked cookie far more expensive.
+        self._key = hashlib.scrypt(password.encode("utf-8"), salt=b"minamp-web-session", n=1 << 14, r=8, p=1) \
+            if self.enabled else b""
         self.guard = Guard(password or os.urandom(32).hex())
         self._clock = clock
 
@@ -72,7 +75,7 @@ class WebAuth:
 def restart_soon():
     """Restarts the server a second after this reply has gone out."""
     label = f"gui/{os.getuid()}/{ctl.AGENTS['server']}"
-    subprocess.Popen(["/bin/sh", "-c", f"sleep 1; launchctl kickstart -k {label}"],
+    subprocess.Popen(["/bin/sh", "-c", 'sleep 1; exec launchctl kickstart -k "$1"', "--", label],
                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -89,13 +92,14 @@ def handle(h, cfg_path: Path, auth: WebAuth):
     """Serves one request for the page. h is the server's request handler."""
     path, _, query = h.path.partition("?")
     secure_headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
-                      "Referrer-Policy": "no-referrer"}
+                      "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
 
     if path == "/" and h.command in ("GET", "HEAD"):
         body = PAGE.read_bytes()
         return h._send(200, body, "text/html; charset=utf-8",
                        {**secure_headers, "Content-Security-Policy":
-                        "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'"})
+                        "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; "
+                        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})
     if path in BROWSER_ICONS:
         return h._send(404, b"", "text/plain", secure_headers)
     if path == "/web/app.js" and h.command in ("GET", "HEAD"):
@@ -113,10 +117,10 @@ def handle(h, cfg_path: Path, auth: WebAuth):
         if h.headers.get("X-MinAmp") != "1":
             return reply(403, {"error": "missing header"})
         try:
+            length = int(h.headers.get("Content-Length", "0") or 0)
             cfg = config_mod.load(cfg_path, require_token=False)
             q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
-            out = save_upload(cfg, _name(q.get("name")), q.get("filename", ""), h.rfile,
-                              int(h.headers.get("Content-Length", "0") or 0))
+            out = save_upload(cfg, _name(q.get("name")), q.get("filename", ""), h.rfile, length)
         except (ctl.CtlError, config_mod.ConfigError, ValueError) as e:
             h.close_connection = True       # the unread body can't be reused
             return reply(400, {"error": str(e)})
@@ -127,7 +131,10 @@ def handle(h, cfg_path: Path, auth: WebAuth):
         # A custom header that a plain form or another site can't send, on top of SameSite=Strict.
         if h.headers.get("X-MinAmp") != "1":
             return reply(403, {"error": "missing header"})
-        length = int(h.headers.get("Content-Length", "0") or 0)
+        try:
+            length = int(h.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            return reply(400, {"error": "invalid Content-Length"})
         if length < 0 or length > MAX_BODY:
             return reply(413, {"error": "body too large"})
         try:
@@ -227,9 +234,10 @@ def save_upload(cfg, name: str, filename: str, stream, length: int) -> dict:
 
 def _name(value) -> str:
     """A playlist folder name: one path component."""
-    if not isinstance(value, str) or not value.strip() or "/" in value or value.startswith("."):
+    try:
+        return ctl._check_name(value)
+    except ctl.CtlError:
         raise ValueError("not a playlist name")
-    return value
 
 
 def _song_id(value) -> str:
