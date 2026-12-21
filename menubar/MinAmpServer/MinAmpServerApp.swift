@@ -62,7 +62,7 @@ struct MenuLabel: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: "music.note")
+        Image("MenuBarIcon")
             .task {
                 delegate.openMain = {
                     openWindow(id: "main")

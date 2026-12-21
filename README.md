@@ -28,7 +28,6 @@ Possible later work, none of it scheduled:
 
 - **Album art on the watch.** The watch fetches images through Garmin's servers, which can't reach a home server. A workaround is to download the cover as raw bytes and build the image on the watch. See [NOTES.md](NOTES.md).
 - **Open straight to the player.** The app now opens to its menu of playlists and **Sync now**.
-- **A custom app icon** for the watch app and the menu bar.
 - **Sync away from home,** through a tunnel. Not planned: the design keeps everything on the home network.
 
 ## What it does not do
