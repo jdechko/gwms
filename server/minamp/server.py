@@ -16,8 +16,10 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -34,6 +36,7 @@ from .library import CONTENT_TYPES, Library
 MAX_STATE_BYTES = 64 * 1024
 MAX_ART_SIZE = 1024
 log = logging.getLogger("minamp")
+_STATE_LOCK = threading.Lock()
 
 
 def setup_logging(log_dir: Path):
@@ -53,7 +56,7 @@ def valid_state(data) -> bool:
     if not all(isinstance(data.get(k, ""), str) for k in ("syncedAt", "result")):
         return False
     part, parts = data.get("part", 0), data.get("parts", 1)
-    return isinstance(part, int) and isinstance(parts, int) and 0 <= part < parts <= 100
+    return type(part) is int and type(parts) is int and 0 <= part < parts <= 100
 
 
 class Reloader:
@@ -101,14 +104,13 @@ def listing_version(tracks) -> str:
 
 class StateParts:
     """Joins a report the watch sends in parts (its request bodies are cut off at about 2 KB).
-    A part's playlists are added to the ones before it; when the last part of a sync arrives,
-    the whole report is returned. A part from another sync starts over."""
+    Parts are indexed by part number so retries don't duplicate track IDs and out-of-order
+    delivery still assembles cleanly. A part from another sync starts over."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._key = None
-        self._got = set()
-        self._lists = {}
+        self._parts = {}
 
     def add(self, data: dict):
         part, parts = data.get("part", 0), data.get("parts", 1)
@@ -116,25 +118,33 @@ class StateParts:
             return data
         with self._lock:
             key = (data.get("syncedAt", ""), parts)
-            if key != self._key or part == 0:
-                self._key, self._got, self._lists = key, set(), {}
-            self._got.add(part)
-            for pid, ids in data["playlists"].items():
-                self._lists.setdefault(pid, []).extend(ids)
-            if len(self._got) < parts:
+            if key != self._key:
+                self._key, self._parts = key, {}
+            self._parts[part] = data["playlists"]
+            if len(self._parts) < parts:
                 return None
-            whole = {**data, "playlists": self._lists}
-            self._key, self._got, self._lists = None, set(), {}
+            merged = {}
+            for idx in range(parts):
+                for pid, ids in self._parts[idx].items():
+                    merged.setdefault(pid, []).extend(ids)
+            whole = {**data, "playlists": merged}
+            self._key, self._parts = None, {}
             return whole
 
 
 def save_state(path: Path, data: dict):
     record = {"playlists": data["playlists"], "syncedAt": data.get("syncedAt", ""),
               "result": data.get("result", ""), "receivedAt": datetime.now(timezone.utc).isoformat()}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(record, indent=2))
-    tmp.replace(path)
+    with _STATE_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(record, f, indent=2)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
@@ -152,16 +162,24 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
 
         # --- plumbing ---------------------------------------------------
         def _client(self) -> str:
-            # Behind Caddy on loopback, the real client is in X-Forwarded-For (set by Caddy).
+            # Behind Caddy on loopback, the real client is the rightmost entry in X-Forwarded-For.
             fwd = self.headers.get("X-Forwarded-For", "")
             if self.client_address[0] in ("127.0.0.1", "::1") and fwd:
-                return fwd.split(",")[0].strip()
+                return fwd.split(",")[-1].strip()
             return self.client_address[0]
+
+        def _content_length(self):
+            raw = self.headers.get("Content-Length", "0") or "0"
+            try:
+                return int(raw)
+            except ValueError:
+                return None
 
         def _send(self, status, body=b"", ctype="application/json", headers=None):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
@@ -234,15 +252,15 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
         def _get(self):
             path, _, query = self.path.partition("?")
             if path == "/v1/playlists":
-                return self._json(200, {"playlists": library.playlists(), "encoding": library.pending,
-                                        "encodeFailed": library.failed})
+                pls, pending, failed = library.playlists_snapshot()
+                return self._json(200, {"playlists": pls, "encoding": pending, "encodeFailed": failed})
             m = re.fullmatch(r"/v1/playlists/([0-9a-f]{12})", path)
             if m:
-                tracks = library.tracks(m.group(1))
-                if tracks is None:
-                    return self._error(404, "no such playlist")
                 q = urllib.parse.parse_qs(query)
                 if "limit" not in q:
+                    tracks = library.tracks(m.group(1))
+                    if tracks is None:
+                        return self._error(404, "no such playlist")
                     return self._json(200, {"id": m.group(1), "tracks": tracks})
                 # One page, with only the fields the watch uses: the watch can't take a large reply.
                 try:
@@ -250,11 +268,10 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
                     limit = min(100, max(1, int(q["limit"][0])))
                 except ValueError:
                     return self._error(400, "offset and limit must be numbers")
-                keys = ("id", "title", "artist", "album", "bytes", "format", "art")
-                page = [{k: t[k] for k in keys} for t in tracks[offset:offset + limit]]
-                nxt = offset + limit if offset + limit < len(tracks) else None
-                return self._json(200, {"id": m.group(1), "tracks": page, "total": len(tracks), "next": nxt,
-                                        "version": listing_version(tracks)})
+                page = library.tracks_page(m.group(1), offset, limit)
+                if page is None:
+                    return self._error(404, "no such playlist")
+                return self._json(200, page)
             m = re.fullmatch(r"/v1/tracks/([0-9a-f]{16})", path)
             if m:
                 return self._audio(m.group(1))
@@ -266,7 +283,9 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
         def _post(self):
             if self.path.split("?")[0] != "/v1/watch/state":
                 return self._error(404, "not found")
-            length = int(self.headers.get("Content-Length", "0") or 0)
+            length = self._content_length()
+            if length is None:
+                return self._error(400, "invalid Content-Length")
             if length <= 0 or length > MAX_STATE_BYTES:
                 return self._error(413 if length > 0 else 400, "body missing or too large")
             raw = self.rfile.read(length)
@@ -298,35 +317,38 @@ def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
                 return self._error(404, "no such track")
             path = Path(t["file"])
             try:
-                size = path.stat().st_size
+                f = path.open("rb")
             except FileNotFoundError:          # removed since the last scan
                 return self._error(404, "no such track")
-            start, end = 0, size - 1
-            rng = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
-            if self.headers.get("Range") and not rng:
-                return self._send(416, headers={"Content-Range": f"bytes */{size}"})
-            status = 200
-            if rng and (rng.group(1) or rng.group(2)):
-                if rng.group(1):
-                    start = int(rng.group(1))
-                    if rng.group(2):
-                        end = min(int(rng.group(2)), size - 1)
-                else:
-                    start = max(0, size - int(rng.group(2)))
-                if start > end or start >= size:
+            with f:
+                size = os.fstat(f.fileno()).st_size
+                start, end = 0, size - 1
+                range_hdr = self.headers.get("Range", "").strip()
+                rng = re.fullmatch(r"bytes=(\d*)-(\d*)", range_hdr)
+                if range_hdr and (not rng or not (rng.group(1) or rng.group(2))):
                     return self._send(416, headers={"Content-Range": f"bytes */{size}"})
-                status = 206
-            self.send_response(status)
-            self.send_header("Content-Type", CONTENT_TYPES[path.suffix.lower()])
-            self.send_header("Content-Length", str(end - start + 1))
-            self.send_header("Accept-Ranges", "bytes")
-            if status == 206:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.end_headers()
-            self._bytes = end - start + 1
-            if self.command == "HEAD":
-                return
-            with path.open("rb") as f:
+                status = 200
+                if rng and (rng.group(1) or rng.group(2)):
+                    if rng.group(1):
+                        start = int(rng.group(1))
+                        if rng.group(2):
+                            end = min(int(rng.group(2)), size - 1)
+                    else:
+                        start = max(0, size - int(rng.group(2)))
+                    if start > end or start >= size:
+                        return self._send(416, headers={"Content-Range": f"bytes */{size}"})
+                    status = 206
+                self.send_response(status)
+                self.send_header("Content-Type", CONTENT_TYPES[path.suffix.lower()])
+                self.send_header("Content-Length", str(end - start + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                self._bytes = end - start + 1
+                if self.command == "HEAD":
+                    return
                 f.seek(start)
                 left = end - start + 1
                 while left > 0:

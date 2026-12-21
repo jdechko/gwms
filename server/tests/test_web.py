@@ -162,10 +162,20 @@ class ActionsTest(WebTest):
         conn.close()
 
     def test_bad_names_are_refused(self):
-        r, _ = self.request("GET", "/web/api/tracks?name=../etc", cookie=self.cookie)
-        self.assertEqual(r.status, 400)
+        for bad in ("../etc", "..", " ..", " .hidden"):
+            r, _ = self.request("GET", "/web/api/tracks?name=" + urllib.parse.quote(bad), cookie=self.cookie)
+            self.assertEqual(r.status, 400, bad)
         r, _ = self.request("POST", "/web/api/get-song", {"name": "Workout", "id": "x; rm"}, cookie=self.cookie)
         self.assertEqual(r.status, 400)
+
+    def test_invalid_content_length_returns_400(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.putrequest("POST", "/web/login")
+        conn.putheader("X-MinAmp", "1")
+        conn.putheader("Content-Length", "abc")
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 400)
+        conn.close()
 
     def test_bad_encode_setting_is_refused(self):
         r, data = self.request("POST", "/web/api/encode", {"value": "ogg:96"}, cookie=self.cookie)

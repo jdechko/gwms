@@ -21,11 +21,13 @@ class MinAmpApp extends Application.AudioContentProviderApp {
     }
 
     function getPlaybackConfigurationView() as [WatchUi.Views] or [WatchUi.Views, WatchUi.InputDelegates] {
-        return [new MainMenu(), new MainMenuDelegate()];
+        var menu = new MainMenu();
+        return [menu, new MainMenuDelegate(menu)];
     }
 
     function getSyncConfigurationView() as [WatchUi.Views] or [WatchUi.Views, WatchUi.InputDelegates] {
-        return [new MainMenu(), new MainMenuDelegate()];
+        var menu = new MainMenu();
+        return [menu, new MainMenuDelegate(menu)];
     }
 }
 
@@ -39,22 +41,25 @@ class MainMenu extends WatchUi.Menu2 {
 
     function initialize() {
         Menu2.initialize({:title => "MinAmp"});
-        fill();
     }
 
     function onShow() as Void {
         Menu2.onShow();
         while (getItem(0) != null) { deleteItem(0); }
         fill();
-        if (_idle == null) { _idle = new Timer.Timer(); }
-        (_idle as Timer.Timer).stop();
-        (_idle as Timer.Timer).start(method(:onIdle), IDLE_MS, false);
+        resetIdle();
         System.println("minamp: menu shown, idle timer started");
     }
 
     function onHide() as Void {
         if (_idle != null) { (_idle as Timer.Timer).stop(); }
         Menu2.onHide();
+    }
+
+    function resetIdle() as Void {
+        if (_idle == null) { _idle = new Timer.Timer(); }
+        (_idle as Timer.Timer).stop();
+        (_idle as Timer.Timer).start(method(:onIdle), IDLE_MS, false);
     }
 
     // System.exit() didn't close the menu on a Forerunner 965 (the music app keeps the provider
@@ -67,9 +72,10 @@ class MainMenu extends WatchUi.Menu2 {
     private function fill() as Void {
         var pls = Store.playlists();
         var playing = Store.playingId();
+        var haveMap = Store.haveSet();
         for (var i = 0; i < pls.size(); i++) {
             var pid = pls[i][0] as String;
-            var n = Store.downloadedCount(pid);
+            var n = Store.downloadedCountIn(pid, haveMap);
             var total = Store.playlistTracks(pid).size();
             var sub = n == total ? n + " tracks" : n + " of " + total + " tracks";
             if (pid.equals(playing) && pls.size() > 1) { sub += ", playing"; }
@@ -88,17 +94,27 @@ function lastSyncText() as String {
 
 class MainMenuDelegate extends WatchUi.Menu2InputDelegate {
 
-    function initialize() {
+    private var _menu as MainMenu;
+
+    function initialize(menu as MainMenu) {
         Menu2InputDelegate.initialize();
+        _menu = menu;
+    }
+
+    function onWrap(key as WatchUi.Key) as Boolean {
+        _menu.resetIdle();
+        return true;
     }
 
     function onSelect(item as WatchUi.MenuItem) as Void {
+        _menu.resetIdle();
         var id = item.getId();
         if (id == :sync) {
             Communications.startSync();
         } else if (id instanceof String) {
-            System.println("minamp: play " + id + ", " + Store.downloadedCount(id) + " on watch");
-            if (Store.downloadedCount(id) == 0) { return; }
+            var count = Store.downloadedCount(id);
+            System.println("minamp: play " + id + ", " + count + " on watch");
+            if (count == 0) { return; }
             Application.Storage.setValue("playing", id);
             Media.startPlayback(null);
         }

@@ -148,9 +148,11 @@ struct PlaylistView: View {
 
     private func load() async {
         do {
-            tracks = try await Ctl.run(Tracks.self, "tracks", name)
+            tracks = try await Ctl.run(Tracks.self, "tracks", "--", name)
             loadError = nil
             loadedAt = Date()
+        } catch is CancellationError {
+            return
         } catch {
             loadError = error.localizedDescription
         }
@@ -160,8 +162,8 @@ struct PlaylistView: View {
         working = true
         defer { working = false }
         do {
-            drift = try await (remove ? Ctl.run(Drift.self, "drift", name, "--remove")
-                                      : Ctl.run(Drift.self, "drift", name))
+            drift = try await (remove ? Ctl.run(Drift.self, "drift", "--remove", "--", name)
+                                      : Ctl.run(Drift.self, "drift", "--", name))
             model.error = nil
         } catch {
             model.error = error.localizedDescription
@@ -174,7 +176,7 @@ struct PlaylistView: View {
         getting.insert(m.id)
         defer { getting.remove(m.id) }
         do {
-            _ = try await Ctl.run(Copied.self, "get-song", name, m.id)
+            _ = try await Ctl.run(Copied.self, "get-song", "--", name, m.id)
             model.error = nil
             if let d = drift {
                 drift = Drift(playlist: d.playlist, songs: d.songs, missing: d.missing.filter { $0.id != m.id },
@@ -203,7 +205,7 @@ struct PlaylistView: View {
         working = true
         defer { working = false }
         do {
-            let out = try await Ctl.run(Added.self, ["add-files", name] + urls.map(\.path))
+            let out = try await Ctl.run(Added.self, ["add-files", "--", name] + urls.map(\.path))
             model.error = out.skipped.isEmpty ? nil
                 : "Skipped (only MP3 and M4A files are added): "
                     + out.skipped.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ", ")

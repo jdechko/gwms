@@ -16,11 +16,13 @@
 Errors print {"error": "..."} and exit 1.
 """
 import argparse
+import fcntl
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -68,12 +70,13 @@ def server(action: str) -> dict:
     labels = [AGENTS["caddy"], AGENTS["server"]]
     if action in ("start", "restart"):
         for label in labels:
-            if not agent_state(label)["loaded"]:
+            st = agent_state(label)
+            if not st["loaded"]:
                 plist = LAUNCH_AGENTS / f"{label}.plist"
                 if not plist.is_file():
                     raise CtlError(f"{plist} is missing; run server/install.sh")
                 _launchctl("bootstrap", _domain(), str(plist))
-            elif action == "restart" or not agent_state(label)["running"]:
+            elif action == "restart" or not st["running"]:
                 _launchctl("kickstart", "-k", f"{_domain()}/{label}")
     elif action == "stop":
         for label in reversed(labels):
@@ -93,30 +96,77 @@ def _toml_value(value) -> str:
     return json.dumps(value)
 
 
+def _bracket_balance(line: str) -> int:
+    """Net '[' minus ']' count outside quoted strings and comments on a TOML line."""
+    depth, in_str, esc = 0, "", False
+    for ch in line:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\" and in_str == '"':
+                esc = True
+            elif ch == in_str:
+                in_str = ""
+        elif ch in ('"', "'"):
+            in_str = ch
+        elif ch == "#":
+            break
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+    return depth
+
+
 def set_toml(path: Path, key: str, value) -> None:
     """Sets (or with value None, removes) a top-level key, keeping the rest of the file and its
-    comments. Writes only if the result still parses."""
-    lines = path.read_text().splitlines() if path.is_file() else []
-    found, out = False, []
-    for line in lines:
-        bare = line.split("#", 1)[0].strip()
-        if bare.replace(" ", "").startswith(key + "=") and not line.lstrip().startswith("#"):
-            if not found and value is not None:
-                out.append(f"{key} = {_toml_value(value)}")
-            found = True
-            continue
-        out.append(line)
-    if not found and value is not None:
-        out.append(f"{key} = {_toml_value(value)}")
-    text = "\n".join(out) + "\n"
-    try:
-        tomllib.loads(text)
-    except tomllib.TOMLDecodeError as e:
-        raise CtlError(f"server.toml would not parse: {e}")
+    comments. Writes only if the result still parses. Serialized with a file lock."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(text)
-    tmp.replace(path)
+    lock_path = path.with_suffix(".lock")
+    with lock_path.open("a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        lines = path.read_text().splitlines() if path.is_file() else []
+        found, out = False, []
+        in_table = False
+        skip_depth = 0
+        first_table_idx = None
+        for line in lines:
+            if skip_depth > 0:
+                skip_depth += _bracket_balance(line)
+                continue
+            stripped = line.lstrip()
+            if stripped.startswith("[") and not stripped.startswith("[[") or stripped.startswith("[["):
+                if not in_table:
+                    first_table_idx = len(out)
+                in_table = True
+            if not in_table and not stripped.startswith("#"):
+                bare = line.split("#", 1)[0].strip()
+                if bare.replace(" ", "").startswith(key + "="):
+                    skip_depth = max(0, _bracket_balance(line))
+                    if not found and value is not None:
+                        out.append(f"{key} = {_toml_value(value)}")
+                    found = True
+                    continue
+            out.append(line)
+        if not found and value is not None:
+            new_line = f"{key} = {_toml_value(value)}"
+            if first_table_idx is not None:
+                out.insert(first_table_idx, new_line)
+            else:
+                out.append(new_line)
+        text = "\n".join(out) + "\n"
+        try:
+            tomllib.loads(text)
+        except tomllib.TOMLDecodeError as e:
+            raise CtlError(f"server.toml would not parse: {e}")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def set_folder(cfg_path: Path, folder: str) -> dict:
@@ -134,14 +184,17 @@ def set_playlists(cfg_path: Path, names, offer_all: bool) -> dict:
     if offer_all:
         set_toml(cfg_path, "playlists", None)
     else:
+        checked, missing = [], []
         for name in names:
-            if "/" in name or name.startswith(".") or not name.strip():
-                raise CtlError(f"not a usable folder name: {name!r}")
-        for name in names:
-            if name.casefold() != cfg.music_root.name.casefold():
-                (cfg.music_root / name).mkdir(parents=True, exist_ok=True)
-        set_toml(cfg_path, "playlists", list(names))
-    return {"playlists": None if offer_all else list(names)}
+            folder = _folder_for(cfg, name)
+            if folder != cfg.music_root and not folder.is_dir():
+                name = _check_name(name)
+                missing.append(cfg.music_root / name)
+            checked.append(name)
+        for folder in missing:                  # only once every name has passed
+            folder.mkdir(parents=True, exist_ok=True)
+        set_toml(cfg_path, "playlists", checked)
+    return {"playlists": None if offer_all else checked}
 
 
 def set_encode(cfg_path: Path, value: str) -> dict:
@@ -154,9 +207,17 @@ def set_encode(cfg_path: Path, value: str) -> dict:
     return {"encode": value, "encoder": enc.name if enc else None}
 
 
+def _existing_name(name: str) -> str:
+    """A folder that may already exist: one path component that isn't hidden. Returned as given."""
+    if not isinstance(name, str) or not name.strip() or "/" in name or name.strip().startswith("."):
+        raise CtlError(f"not a usable playlist name: {name!r}")
+    return name
+
+
 def _check_name(name: str) -> str:
-    name = (name or "").strip()
-    if not name or "/" in name or name.startswith(".") or len(name) > 100:
+    """The stricter rules for a folder MinAmp is about to create."""
+    name = _existing_name(name).strip()
+    if name.startswith("-") or "\\" in name or len(name) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in name):
         raise CtlError(f"not a usable playlist name: {name!r}")
     return name
 
@@ -170,7 +231,7 @@ def new_playlist(cfg_path: Path, name: str) -> dict:
     existing = {p.name.casefold() for p in cfg.music_root.iterdir() if p.is_dir()} | {cfg.music_root.name.casefold()}
     if name.casefold() in existing:
         raise CtlError(f"there is already a playlist called {name}")
-    (cfg.music_root / name).mkdir()
+    _folder_for(cfg, name).mkdir()
     if cfg.playlists is not None:     # with a list, the new folder must be added to it
         set_toml(cfg_path, "playlists", cfg.playlists + [name])
     return {"name": name}
@@ -188,7 +249,7 @@ def unique_path(folder: Path, filename: str) -> Path:
 
 def add_files(cfg, name: str, paths) -> dict:
     """Copies MP3 and M4A files into a playlist folder; anything else is skipped."""
-    folder = _folder_for(cfg, _check_name(name))
+    folder = _folder_for(cfg, name)
     if not folder.is_dir():
         raise CtlError(f"folder not found: {folder}")
     copied, skipped = [], []
@@ -231,7 +292,11 @@ def _resolve(cfg):
 def _music_files(folder: Path) -> list:
     if not folder.is_dir():
         return []
-    return sorted((p for p in folder.iterdir()
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return []
+    return sorted((p for p in entries
                    if p.is_file() and p.suffix.lower() in CONTENT_TYPES and not p.name.startswith(".")),
                   key=lambda p: p.name.lower())
 
@@ -246,9 +311,12 @@ def _folders(cfg) -> list:
     # The same rule as the library: the main playlist shows when it has songs, when there are no
     # subfolders, or when it is picked by name.
     picked = cfg.playlists is not None and root.name.casefold() in {n.casefold() for n in cfg.playlists}
-    if _music_files(root) or not subs or picked:
-        out.append({"name": root.name, "path": str(root), "id": MAIN_PLAYLIST_ID, "main": True})
-    out += [{"name": p.name, "path": str(p), "id": playlist_id(p.name), "main": False} for p in subs]
+    root_files = _music_files(root)
+    if root_files or not subs or picked:
+        out.append({"name": root.name, "path": str(root), "id": MAIN_PLAYLIST_ID, "main": True,
+                    "tracks": len(root_files)})
+    out += [{"name": p.name, "path": str(p), "id": playlist_id(p.name), "main": False,
+             "tracks": len(_music_files(p))} for p in subs]
     return out
 
 
@@ -266,7 +334,7 @@ def status(cfg) -> dict:
     on_watch = (watch or {}).get("playlists", {})
     folders = []
     for f in _folders(cfg):
-        folders.append({"name": f["name"], "main": f["main"], "tracks": len(_music_files(Path(f["path"]))),
+        folders.append({"name": f["name"], "main": f["main"], "tracks": f["tracks"],
                         "offered": picked is None or f["name"].casefold() in picked,
                         "onWatch": len(on_watch.get(f["id"], []))})
     return {
@@ -285,6 +353,9 @@ def status(cfg) -> dict:
 
 
 def _folder_for(cfg, name: str) -> Path:
+    # A single non-hidden component can't lead out of the music folder. A symlinked playlist
+    # folder is the owner's choice (the library serves it), so it isn't resolved here.
+    name = _existing_name(name)
     if name.casefold() == cfg.music_root.name.casefold():
         return cfg.music_root
     return cfg.music_root / name
@@ -304,13 +375,16 @@ def tracks(cfg, name: str) -> dict:
     cache = _hash_cache(cfg)
     files = []
     for p in _music_files(folder):
-        st = p.stat()
-        entry = cache.get(str(p))
-        if entry and entry.get("bytes") == st.st_size and entry.get("mtime") == st.st_mtime:
-            digest, kbps, tags = entry["hash"], entry.get("kbps", 0), entry
-        else:
-            tags = read_tags(p)
-            digest, kbps = file_hash(p), tags.get("kbps", 0)
+        try:
+            st = p.stat()
+            entry = cache.get(str(p))
+            if entry and entry.get("bytes") == st.st_size and entry.get("mtime") == st.st_mtime:
+                digest, kbps, tags = entry["hash"], entry.get("kbps", 0), entry
+            else:
+                tags = read_tags(p)
+                digest, kbps = file_hash(p), tags.get("kbps", 0)
+        except OSError:
+            continue
         encoded = enc is not None and enc.needed(kbps)
         files.append({"title": tags.get("title") or p.stem, "artist": tags.get("artist", ""),
                       "path": str(p), "id": served_id(digest, enc.name if encoded else None)})
@@ -387,7 +461,7 @@ end run'''
 
 
 def _osa(script: str, *args) -> str:
-    r = subprocess.run(["osascript", "-e", script, *args], capture_output=True, text=True)
+    r = subprocess.run(["osascript", "-e", script, "--", *args], capture_output=True, text=True)
     if r.returncode != 0:
         raise CtlError(f"Music: {r.stderr.strip() or 'no answer'}")
     return r.stdout.strip()

@@ -287,10 +287,30 @@ class ServerTest(unittest.TestCase):
 
     def test_range_unsatisfiable(self):
         tid, full = self.track_bytes()
-        for rng in (f"bytes={len(full)}-", "bytes=20-10", "items=0-5"):
+        for rng in (f"bytes={len(full)}-", "bytes=20-10", "items=0-5", "bytes=-"):
             r, _ = self.request("GET", f"/v1/tracks/{tid}", headers={"Range": rng})
             self.assertEqual(r.status, 416, rng)
             self.assertEqual(r.getheader("Content-Range"), f"bytes */{len(full)}")
+
+    def test_watch_state_parts_retried_and_out_of_order(self):
+        base = {"syncedAt": "2026-12-20T09:00:00Z", "result": "ok", "parts": 2}
+        self.post_state({**base, "part": 1, "playlists": {"aaa": ["2"]}})
+        self.post_state({**base, "part": 1, "playlists": {"aaa": ["2"]}})  # retry should not duplicate
+        self.post_state({**base, "part": 0, "playlists": {"aaa": ["1"]}})  # arrives second
+        saved = json.loads(self.cfg.state_file.read_text())
+        self.assertEqual(saved["playlists"], {"aaa": ["1", "2"]})
+
+    def test_watch_state_rejects_bool_part_and_bad_content_length(self):
+        body = json.dumps({"playlists": {"a": []}, "part": False, "parts": True})
+        r, _ = self.request("POST", "/v1/watch/state", body=body)
+        self.assertEqual(r.status, 400)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.putrequest("POST", "/v1/watch/state")
+        conn.putheader("Authorization", f"Bearer {TOKEN}")
+        conn.putheader("Content-Length", "not-a-number")
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 400)
+        conn.close()
 
     def test_head(self):
         tid, full = self.track_bytes()
