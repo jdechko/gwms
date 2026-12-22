@@ -324,11 +324,27 @@ function renderServer() {
       <div class="card"><div class="row"><div class="main">Last sync report</div><div class="sub">${reportText(s.watch)}</div></div></div>
     </section>
     <section>
+      <div class="label">Log</div>
+      <div class="buttons"><button class="btn secondary" id="logs">View Log</button></div>
+      <pre id="logbox" class="hidden" style="margin:8px 0 0;padding:10px;background:var(--card,#111);border:1px solid var(--line);border-radius:10px;font-size:11px;line-height:1.4;max-height:60vh;overflow:auto;white-space:pre-wrap;word-break:break-all"></pre>
+    </section>
+    <section>
       <div class="buttons"><button class="btn secondary" id="logout">Sign Out</button></div>
     </section>`;
   $("restart").onclick = async () => {
     try { await api("/web/api/restart", {}); await waitForRestart("Restarting the server…"); }
     catch (e) { showError(e); }
+  };
+  $("logs").onclick = async () => {
+    const box = $("logbox");
+    try {
+      const d = await api("/web/api/logs?lines=300");
+      box.textContent = d.lines.length ? d.lines.join("\n") : "The log is empty.";
+      box.classList.remove("hidden");
+      $("logs").textContent = "Refresh Log";
+      box.scrollTop = box.scrollHeight;
+      showError(null);
+    } catch (e) { showError(e); }
   };
   $("encode").onchange = async (ev) => {
     try {

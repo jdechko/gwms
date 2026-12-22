@@ -31,7 +31,7 @@ class WebTest(unittest.TestCase):
         shutil.copy(FIXTURES / "one.mp3", root / "Workout" / "01 One.mp3")
         self.cfg_path = self.tmp / "server.toml"
         self.cfg_path.write_text(f'music_root = "{root}"\ncache_dir = "{self.tmp / "cache"}"\n'
-                                 f'state_file = "{self.tmp / "state.json"}"\nencode = "original"\n')
+                                 f'state_file = "{self.tmp / "state.json"}"\nlog_dir = "{self.tmp / "logs"}"\nencode = "original"\n')
         self.cfg = Config(token=TOKEN, web_password=self.password, music_root=root, port=0,
                           cache_dir=self.tmp / "cache", log_dir=self.tmp / "logs",
                           state_file=self.tmp / "state.json")
@@ -151,6 +151,15 @@ class ActionsTest(WebTest):
         names = [p["name"] for p in json.loads(conn.getresponse().read())["playlists"]]
         conn.close()
         self.assertEqual(names, ["Chill"])
+
+    def test_log_tail_needs_sign_in_and_returns_last_lines(self):
+        r, _ = self.request("GET", "/web/api/logs")
+        self.assertEqual(r.status, 401)
+        self.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg.log_dir / "server.log").write_text("".join(f"line {i}\n" for i in range(500)))
+        r, data = self.request("GET", "/web/api/logs?lines=3", cookie=self.cookie)
+        self.assertEqual(r.status, 200, data)
+        self.assertEqual(json.loads(data)["lines"], ["line 497", "line 498", "line 499"])
 
     def test_negative_length_is_refused(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

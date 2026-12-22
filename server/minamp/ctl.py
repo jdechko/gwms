@@ -284,6 +284,25 @@ def status(cfg) -> dict:
     }
 
 
+def logs(cfg, lines: int = 200) -> dict:
+    """The last `lines` lines of server.log (at most 1000). Reads only the end of the file.
+    The log holds method, path (IDs only), status, size and time, so it is safe to show."""
+    lines = max(1, min(1000, lines))
+    path = cfg.log_dir / "server.log"
+    try:
+        with path.open("rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - lines * 300))      # lines are well under 300 bytes
+            data = f.read()
+    except OSError:
+        return {"lines": [], "file": str(path)}
+    text = data.decode("utf-8", errors="replace").splitlines()
+    if size > len(data):
+        text = text[1:]                              # the first line may be cut off
+    return {"lines": text[-lines:], "file": str(path)}
+
+
 def _folder_for(cfg, name: str) -> Path:
     if name.casefold() == cfg.music_root.name.casefold():
         return cfg.music_root

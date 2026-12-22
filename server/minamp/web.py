@@ -161,6 +161,8 @@ def handle(h, cfg_path: Path, auth: WebAuth):
             out = ctl.status(cfg)
         elif h.command == "GET" and path == "/web/api/encoders":
             out = {"encoders": ctl.encoders(cfg), "current": cfg.encode}
+        elif h.command == "GET" and path == "/web/api/logs":
+            out = ctl.logs(cfg, int(q.get("lines", "200")))
         elif h.command == "GET" and path == "/web/api/tracks":
             out = ctl.tracks(cfg, _name(q.get("name")))
         elif h.command == "POST" and path == "/web/api/drift":
