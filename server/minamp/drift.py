@@ -38,9 +38,13 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _contains_words(needle: str, haystack: str) -> bool:
+    return bool(re.search(r"(?:^|\s)" + re.escape(needle) + r"(?:$|\s)", haystack))
+
+
 def _artists_match(a: str, b: str) -> bool:
     a, b = normalize(a), normalize(b)
-    return not a or not b or a == b or a in b or b in a
+    return not a or not b or a == b or _contains_words(a, b) or _contains_words(b, a)
 
 
 def match(playlist: list, folder: list):
@@ -73,8 +77,10 @@ def compare(playlist: list, folder: list):
 
 
 # Reads the whole playlist in a few requests: asking Music about each song in turn can take
-# minutes. Prints one line per song (artist, title, persistent ID, cloud status), then
-# "--files--" and one line per downloaded song (persistent ID, file path).
+# minutes. Uses ASCII GS/RS/US separators so tabs or newlines in track titles/artists never
+# split records or fields.
+_GS, _RS, _US = "\x1d", "\x1e", "\x1f"
+
 _TRACKS_SCRIPT = '''on run argv
   tell application "Music"
     set p to user playlist (item 1 of argv)
@@ -84,21 +90,24 @@ _TRACKS_SCRIPT = '''on run argv
     try
       set {fids, locs} to {persistent ID, location} of every file track of p
     end try
+    set us to character id 31
+    set rs to character id 30
+    set gs to character id 29
     set out to ""
     repeat with i from 1 to count of ids
       set c to ""
       try
         set c to (item i of cs) as text
       end try
-      set out to out & (item i of ars) & tab & (item i of nms) & tab & (item i of ids) & tab & c & linefeed
+      set out to out & (item i of ars) & us & (item i of nms) & us & (item i of ids) & us & c & rs
     end repeat
-    set out to out & "--files--" & linefeed
+    set out to out & gs
     repeat with i from 1 to count of fids
       set loc to ""
       try
         set loc to POSIX path of (item i of locs)
       end try
-      set out to out & (item i of fids) & tab & loc & linefeed
+      set out to out & (item i of fids) & us & loc & rs
     end repeat
     return out
   end tell
@@ -109,25 +118,30 @@ end run'''
 OWN_COPY = {"purchased", "matched", "uploaded"}
 
 
-def read_playlist(name: str) -> list:
-    """Every song in an Apple Music playlist, via the Music app: artist, title, id, cloud, file."""
-    r = subprocess.run(["osascript", "-e", _TRACKS_SCRIPT, name], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip() or "could not read the playlist from Music")
-    songs, files, in_files = [], {}, False
-    for line in r.stdout.splitlines():
-        if line == "--files--":
-            in_files = True
-        elif in_files and line.strip():
-            pid, _, loc = line.partition("\t")
+def _parse_tracks_output(text: str) -> list:
+    tracks_part, _, files_part = text.partition(_GS)
+    files = {}
+    for rec in files_part.split(_RS):
+        if rec:
+            pid, _, loc = rec.partition(_US)
             files[pid] = loc
-        elif line.strip():
-            artist, title, pid, cloud = (line.split("\t") + [""] * 4)[:4]
+    songs = []
+    for rec in tracks_part.split(_RS):
+        if rec:
+            artist, title, pid, cloud = (rec.split(_US) + [""] * 4)[:4]
             songs.append({"artist": artist, "title": title, "id": pid, "cloud": cloud})
     for song in songs:
         song["file"] = files.get(song["id"], "")
         song["canGet"] = can_get(song["cloud"], song["file"])
     return songs
+
+
+def read_playlist(name: str) -> list:
+    """Every song in an Apple Music playlist, via the Music app: artist, title, id, cloud, file."""
+    r = subprocess.run(["osascript", "-e", _TRACKS_SCRIPT, "--", name], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or "could not read the playlist from Music")
+    return _parse_tracks_output(r.stdout.rstrip("\r\n"))
 
 
 def can_get(cloud: str, file: str) -> bool:
@@ -145,6 +159,7 @@ def read_folder(folder: Path) -> list:
 
 def move_to_trash(path: Path) -> Path:
     trash = Path.home() / ".Trash"
+    trash.mkdir(exist_ok=True)
     dest = trash / path.name
     n = 1
     while dest.exists():
@@ -157,7 +172,7 @@ def move_to_trash(path: Path) -> Path:
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Compare an Apple Music playlist with its MinAmp music folder.")
     ap.add_argument("playlist", help="Apple Music playlist name")
-    ap.add_argument("--folder", type=Path, help="folder to compare (default: the music folder from server.toml)")
+    ap.add_argument("--folder", type=Path, help="folder to compare (default: the playlist's folder under music_root)")
     ap.add_argument("--remove", action="store_true", help="move files not in the playlist to the Trash")
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
     ap.add_argument("--config", type=Path, default=config_mod.DEFAULT_PATH)
@@ -166,7 +181,7 @@ def main(argv=None):
     folder = args.folder
     if folder is None:
         cfg = config_mod.load(args.config, require_token=False)
-        folder = cfg.music_root
+        folder = cfg.music_root if args.playlist.casefold() == cfg.music_root.name.casefold() else cfg.music_root / args.playlist
     folder = folder.expanduser()
     if not folder.is_dir():
         sys.exit(f"Folder not found: {folder}")
@@ -176,6 +191,8 @@ def main(argv=None):
         sys.exit(f"Music: {e}")
 
     missing, extra = compare(songs, read_folder(folder))
+    if args.remove and not songs and extra:
+        sys.exit(f"Music returned no songs for {args.playlist}, so nothing was moved to the Trash")
     removed = [str(move_to_trash(Path(f["path"]))) for f in extra] if args.remove else []
 
     if args.json:

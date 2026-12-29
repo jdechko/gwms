@@ -9,14 +9,36 @@ enum Ctl {
     }
 
     /// The server folder, read from the launchd agent that install.sh writes.
-    static let serverDir: URL? = {
+    static var serverDir: URL? {
         let plist = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/LaunchAgents/local.minamp.server.plist")
         guard let data = try? Data(contentsOf: plist),
               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let args = dict["ProgramArguments"] as? [String], let first = args.first else { return nil }
         return URL(fileURLWithPath: first).deletingLastPathComponent().deletingLastPathComponent()
-    }()
+    }
+
+    private final class ProcessBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var cancelled = false
+
+        func set(_ p: Process) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if cancelled { return false }
+            process = p
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let p = process
+            lock.unlock()
+            if let p, p.isRunning { p.terminate() }
+        }
+    }
 
     static func run<T: Decodable>(_ type: T.Type, _ args: String...) async throws -> T {
         try await run(type, args)
@@ -27,31 +49,52 @@ enum Ctl {
             throw Failure(message: "MinAmp Server isn't installed: run server/install.sh first.")
         }
         let tool = dir.appending(path: "scripts/minamp")
-        let data: (Data, Int32) = try await withCheckedThrowingContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
-                p.executableURL = tool
-                p.arguments = args
-                let out = Pipe()
-                p.standardOutput = out
-                p.standardError = FileHandle.nullDevice
-                do {
-                    try p.run()
-                } catch {
-                    cont.resume(throwing: Failure(message: "Couldn't run \(tool.path): \(error.localizedDescription)"))
-                    return
+        let box = ProcessBox()
+        let result: (Data, Data, Int32) = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let p = Process()
+                    p.executableURL = tool
+                    p.arguments = args
+                    let out = Pipe()
+                    let err = Pipe()
+                    p.standardOutput = out
+                    p.standardError = err
+                    guard box.set(p) else {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    do {
+                        try p.run()
+                    } catch {
+                        cont.resume(throwing: Failure(message: "Couldn't run \(tool.path): \(error.localizedDescription)"))
+                        return
+                    }
+                    var errBytes = Data()
+                    let group = DispatchGroup()
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        errBytes = err.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    let outBytes = out.fileHandleForReading.readDataToEndOfFile()
+                    group.wait()
+                    p.waitUntilExit()
+                    cont.resume(returning: (outBytes, errBytes, p.terminationStatus))
                 }
-                let bytes = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                cont.resume(returning: (bytes, p.terminationStatus))
             }
+        } onCancel: {
+            box.cancel()
         }
-        if data.1 != 0 {
-            let message = (try? JSONDecoder().decode(ErrorReply.self, from: data.0))?.error
-            throw Failure(message: message ?? "The control tool failed (exit \(data.1)).")
+        try Task.checkCancellation()
+        if result.2 != 0 {
+            let message = (try? JSONDecoder().decode(ErrorReply.self, from: result.0))?.error
+            let stderr = String(data: result.1, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = (stderr?.isEmpty == false) ? stderr : nil
+            throw Failure(message: message ?? detail ?? "The control tool failed (exit \(result.2)).")
         }
         do {
-            return try JSONDecoder().decode(T.self, from: data.0)
+            return try JSONDecoder().decode(T.self, from: result.0)
         } catch {
             throw Failure(message: "Unexpected reply from the control tool: \(error.localizedDescription)")
         }

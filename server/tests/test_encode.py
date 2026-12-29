@@ -261,6 +261,26 @@ class LibraryEncodeTest(unittest.TestCase):
         lib.reconfigure(self.root, ["Run"], None)
         self.assertEqual({p["name"] for p in lib.playlists()}, {"Run"})
 
+    def test_switching_to_original_cleans_up_encoded_cache(self):
+        lib = Library(self.root, self.cache, min_interval=0, encoder=CopyEncoder("enc-a"))
+        lib.wait_for_encoding()
+        self.assertEqual(len(list((self.cache / "encoded").glob("*.mp3"))), 1)
+        lib.reconfigure(self.root, None, None)
+        lib.refresh(force=True)
+        self.assertEqual(list((self.cache / "encoded").glob("*.mp3")), [])
+
+    def test_copy_tags_ignores_malformed_mp4_tracknumber(self):
+        src = self.tmp / "badtag.mp3"
+        dst = self.tmp / "out.m4a"
+        shutil.copy(FIXTURES / "one.mp3", src)
+        shutil.copy(FIXTURES / "two.m4a", dst)
+        f = mutagen.File(src, easy=True)
+        f["tracknumber"] = ["A1"]
+        f.save()
+        encode.copy_tags(src, dst)
+        out = mutagen.File(dst, easy=True)
+        self.assertEqual(out["title"], ["Test Song One"])
+
 
 class RealAacTest(unittest.TestCase):
     """Apple's AAC encoder is on every Mac, so this always runs there."""

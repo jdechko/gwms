@@ -23,11 +23,14 @@ module Store {
         return v instanceof String ? trim(v as String) : "";
     }
 
-    // Server URL without a trailing slash.
+    // Server URL without a trailing slash. Requires HTTPS so the bearer token is never sent in cleartext.
     function serverUrl() as String {
         var url = setting("serverUrl");
-        while (url.length() > 0 && url.substring(url.length() - 1, null).equals("/")) {
+        while (url.length() > 0 && (url.substring(url.length() - 1, null) as String).equals("/")) {
             url = url.substring(0, url.length() - 1) as String;
+        }
+        if (url.length() < 8 || !(url.substring(0, 8) as String).toLower().equals("https://")) {
+            return "";
         }
         return url;
     }
@@ -46,6 +49,16 @@ module Store {
     function have() as Array<String> {
         var v = Application.Storage.getValue("have");
         return v != null ? v as Array<String> : [] as Array<String>;
+    }
+
+    // Set of downloaded server track IDs from a single Storage read.
+    function haveSet() as Dictionary<String, Boolean> {
+        var ids = have();
+        var set = {} as Dictionary<String, Boolean>;
+        for (var i = 0; i < ids.size(); i++) {
+            set[ids[i]] = true;
+        }
+        return set;
     }
 
     function track(id as String) as Array? {
@@ -72,14 +85,19 @@ module Store {
         return pls.size() > 0 ? pls[0][0] as String : null;
     }
 
-    // Number of a playlist's tracks that are on the watch.
-    function downloadedCount(pid as String) as Number {
+    // Number of a playlist's tracks that are on the watch, using a preloaded haveSet.
+    function downloadedCountIn(pid as String, haveMap as Dictionary<String, Boolean>) as Number {
         var ids = playlistTracks(pid);
         var n = 0;
         for (var i = 0; i < ids.size(); i++) {
-            if (track(ids[i]) != null) { n++; }
+            if (haveMap.hasKey(ids[i])) { n++; }
         }
         return n;
+    }
+
+    // Number of a playlist's tracks that are on the watch.
+    function downloadedCount(pid as String) as Number {
+        return downloadedCountIn(pid, haveSet());
     }
 
     // The player's Content for a server track ID, with tags from the server.

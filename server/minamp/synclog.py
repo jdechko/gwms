@@ -13,6 +13,7 @@ A sync starts at a GET /v1/playlists and ends at the POST /v1/watch/state, or af
 """
 import argparse
 import re
+import sys
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,14 +29,15 @@ def parse(path):
         m = LINE.match(raw)
         if m:
             at, method, p, status, size, ms = m.groups()
-            yield datetime.strptime(at, "%Y-%m-%d %H:%M:%S"), method, p, status, int(size), int(ms)
+            if p.startswith("/v1/"):
+                yield datetime.strptime(at, "%Y-%m-%d %H:%M:%S"), method, p, status, int(size), int(ms)
 
 
 def split_syncs(rows):
     syncs, cur = [], []
     for r in rows:
         starts = r[1] == "GET" and r[2] == "/v1/playlists"
-        if cur and (r[0] - cur[-1][0] > GAP or (starts and cur[-1][2] == "/v1/watch/state")):
+        if cur and (r[0] - cur[-1][0] > GAP or (starts and cur[-1][2] != "/v1/playlists")):
             syncs.append(cur)
             cur = []
         cur.append(r)
@@ -81,6 +83,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="one line per sync")
     args = ap.parse_args()
     log = args.log or config.load(require_token=False).log_dir / "server.log"
+    if not Path(log).is_file():
+        sys.exit(f"Log file not found: {log}")
     syncs = [summarize(rows) for rows in split_syncs(list(parse(log)))]
     if not syncs:
         print("No requests in the log.")

@@ -90,7 +90,7 @@ struct PlaylistsView: View {
         defer { checking = false }
         for name in pickedMusic {
             do {
-                results[name] = .success(try await Ctl.run(Drift.self, "drift", name))
+                results[name] = .success(try await Ctl.run(Drift.self, "drift", "--", name))
             } catch {
                 results[name] = .failure(error)
             }

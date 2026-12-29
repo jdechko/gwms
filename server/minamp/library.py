@@ -24,9 +24,6 @@ import threading
 import time
 from pathlib import Path
 
-import mutagen
-import mutagen.mp4
-
 log = logging.getLogger("minamp")
 
 CONTENT_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4"}
@@ -88,6 +85,8 @@ def _first(tags, key):
 
 def read_tags(path: Path) -> dict:
     """Title, artist, album and duration. Falls back to the file name for the title."""
+    import mutagen
+
     info = {"title": "", "artist": "", "album": "", "durationSec": 0, "kbps": 0}
     try:
         f = mutagen.File(path, easy=True)
@@ -115,6 +114,9 @@ def art_id(path: Path) -> str:
 
 def read_art(path: Path):
     """Embedded cover art as (bytes, mime type), or None."""
+    import mutagen
+    import mutagen.mp4
+
     try:
         f = mutagen.File(path)
     except Exception:
@@ -132,6 +134,10 @@ def read_art(path: Path):
             png = getattr(c, "imageformat", None) == mutagen.mp4.MP4Cover.FORMAT_PNG
             return bytes(c), "image/png" if png else "image/jpeg"
     return None
+
+
+def _listing_version(tracks) -> str:
+    return hashlib.sha256(",".join(t["id"] for t in tracks).encode()).hexdigest()[:8]
 
 
 class Library:
@@ -156,7 +162,7 @@ class Library:
         self._gen = 0                       # bumped when settings change
         self._last_scan = 0.0
         self._files = self._load_cache()    # path -> entry
-        self._playlists = {}                # playlist id -> {"name", "tracks": [entry]}
+        self._playlists = {}                # playlist id -> {"name", "tracks": [entry], "version": str}
         self._by_id = {}                    # track id -> entry
 
     def _load_cache(self) -> dict:
@@ -165,11 +171,16 @@ class Library:
         except (OSError, ValueError):
             return {}
 
-    def _save_cache(self):
+    def _save_cache(self, files: dict):
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.cache_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._files))
-        tmp.replace(self.cache_file)
+        fd, tmp_name = tempfile.mkstemp(prefix=".library-", suffix=".tmp", dir=self.cache_dir)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(files, f)
+            tmp.replace(self.cache_file)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def refresh(self, force: bool = False):
         """Rescans the folders, at most once per min_interval unless forced.
@@ -187,82 +198,111 @@ class Library:
         finally:
             self._scan_lock.release()
 
+    def _index_encoded(self) -> dict:
+        """Index existing encoded files by short hash prefix once per scan (avoids O(N^2) globs)."""
+        index = {}
+        if not self.encoded_dir.is_dir():
+            return index
+        for f in sorted(_list_dir(self.encoded_dir), key=lambda p: p.name):
+            if f.suffix.lower() in CONTENT_TYPES and f.is_file():
+                short = f.stem.partition("-")[0]
+                index.setdefault(short, []).append(f)
+        return index
+
     def _scan(self):
-        with self._lock:
-            root, picked, cached, gen = self.root, self.picked, self._files, self._gen
+        for _ in range(4):
+            with self._lock:
+                root, picked, cached, gen = self.root, self.picked, dict(self._files), self._gen
 
-        # 1. Without the lock: list the folders and read new or changed files. Folders that
-        # aren't offered are read too, so their encoded copies stay in the cache and turning a
-        # playlist off and on again doesn't encode it all over again.
-        files, changed, known, found = {}, False, set(), []
-        subs = music_folders(root)
-        for folder in ([root] if root.is_dir() else []) + subs:
-            offered = picked is None or folder.name.casefold() in picked
-            songs = []
-            for p in sorted(_list_dir(folder), key=lambda x: x.name.lower()):
-                if p.name.startswith(".") or p.suffix.lower() not in CONTENT_TYPES:
-                    continue
-                # One unreadable file (no permission, an iCloud placeholder, removed mid-scan)
-                # is skipped, not allowed to fail the whole scan.
-                try:
-                    if not p.is_file():
+            # 1. Without the lock: list the folders, index encoded cache, and read new/changed files.
+            # Folders that aren't offered are read too, so their encoded copies stay in the cache and
+            # turning a playlist off and on again doesn't encode it all over again.
+            files, changed, known, found = {}, False, set(), []
+            subs = music_folders(root)
+            for folder in ([root] if root.is_dir() else []) + subs:
+                offered = picked is None or folder.name.casefold() in picked
+                songs = []
+                for p in sorted(_list_dir(folder), key=lambda x: x.name.lower()):
+                    if p.name.startswith(".") or p.suffix.lower() not in CONTENT_TYPES:
                         continue
-                    st = p.stat()
-                    entry = cached.get(str(p))
-                    if not entry or entry["bytes"] != st.st_size or entry["mtime"] != st.st_mtime:
-                        digest = file_hash(p)
-                        entry = {"id": digest[:ID_LENGTH], "hash": digest, "bytes": st.st_size,
-                                 "mtime": st.st_mtime, **read_tags(p), "art": art_id(p)}
-                        changed = True
-                    elif "art" not in entry or "kbps" not in entry:   # cache from an older version
-                        entry = {**entry, **read_tags(p), "art": art_id(p)}
-                        changed = True
-                except OSError as e:
-                    log.warning("skipping %s: %s", p.name, e.strerror or e)
-                    continue
-                files[str(p)] = entry
-                known.add(entry["hash"][:ID_LENGTH])
-                songs.append((p, entry))
-            found.append((folder, offered, songs))
-
-        # 2. With the lock: choose what to serve, queue encodes, and swap in the new listing.
-        with self._lock:
-            playlists, by_id, expected, pending, failed = {}, {}, set(), 0, 0
-            offered_subs = any(off for f, off, _ in found if f != root)
-            for folder, offered, songs in found:
-                if not offered:
-                    continue
-                tracks = []
-                for p, entry in songs:
+                    # One unreadable file (no permission, an iCloud placeholder, removed mid-scan)
+                    # is skipped, not allowed to fail the whole scan.
                     try:
-                        served = self._served(p, entry, expected)
+                        if not p.is_file():
+                            continue
+                        st = p.stat()
+                        entry = cached.get(str(p))
+                        if not entry or entry["bytes"] != st.st_size or entry["mtime"] != st.st_mtime:
+                            digest = file_hash(p)
+                            entry = {"id": digest[:ID_LENGTH], "hash": digest, "bytes": st.st_size,
+                                     "mtime": st.st_mtime, **read_tags(p), "art": art_id(p)}
+                            changed = True
+                        elif "art" not in entry or "kbps" not in entry:   # cache from an older version
+                            entry = {**entry, **read_tags(p), "art": art_id(p)}
+                            changed = True
                     except OSError as e:
                         log.warning("skipping %s: %s", p.name, e.strerror or e)
                         continue
-                    if served is None:
-                        pending += 1
+                    files[str(p)] = entry
+                    known.add(entry["hash"][:ID_LENGTH])
+                    songs.append((p, entry))
+                found.append((folder, offered, songs))
+
+            encoded_index = self._index_encoded()
+
+            # 2. With the lock: choose what to serve, queue encodes, and swap in the new listing.
+            save_snapshot = None
+            cleanup = None
+            with self._lock:
+                if gen != self._gen:
+                    # Settings changed mid-scan; discard this stale snapshot and rescan.
+                    continue
+                playlists, by_id, expected, pending, failed = {}, {}, set(), 0, 0
+                offered_subs = any(off for f, off, _ in found if f != root)
+                for folder, offered, songs in found:
+                    if not offered:
                         continue
-                    if served.get("encodeFailed"):
-                        failed += 1
-                    tracks.append(served)
-                    by_id.setdefault(served["id"], served)
-                # The chosen folder's own files are the main playlist; each subfolder is another.
-                if folder == root:
-                    if tracks or not offered_subs or picked is not None:
-                        playlists[MAIN_PLAYLIST_ID] = {"name": folder.name, "tracks": tracks}
-                else:
-                    playlists[playlist_id(folder.name)] = {"name": folder.name, "tracks": tracks}
-            if changed or files.keys() != self._files.keys():
-                self._files = files
-                self._save_cache()
-            self._playlists, self._by_id = playlists, by_id
-            if gen == self._gen:            # settings changed mid-scan: scan again next time
+                    tracks = []
+                    for p, entry in songs:
+                        try:
+                            served = self._served(p, entry, expected, encoded_index)
+                        except OSError as e:
+                            log.warning("skipping %s: %s", p.name, e.strerror or e)
+                            continue
+                        if served is None:
+                            pending += 1
+                            continue
+                        if served.get("encodeFailed"):
+                            failed += 1
+                        tracks.append(served)
+                        by_id.setdefault(served["id"], served)
+                    # The chosen folder's own files are the main playlist; each subfolder is another.
+                    if folder == root:
+                        if tracks or not offered_subs or picked is not None:
+                            playlists[MAIN_PLAYLIST_ID] = {
+                                "name": folder.name, "tracks": tracks, "version": _listing_version(tracks)
+                            }
+                    else:
+                        playlists[playlist_id(folder.name)] = {
+                            "name": folder.name, "tracks": tracks, "version": _listing_version(tracks)
+                        }
+                if changed or files.keys() != self._files.keys():
+                    self._files = files
+                    save_snapshot = dict(files)
+                self._playlists, self._by_id = playlists, by_id
                 self._last_scan = time.monotonic()
-            self.pending, self.failed = pending, failed
-            if self._queue:
-                self._start_workers()
-            elif self.encoder is not None and self._active == 0:
-                self._remove_unused(expected, known)
+                self.pending, self.failed = pending, failed
+                if self._queue:
+                    self._start_workers()
+                elif self._active == 0:
+                    cleanup = (expected, known, self.encoder.name if self.encoder else None)
+
+            # 3. Without the lock: persist cache and prune unused files.
+            if save_snapshot is not None:
+                self._save_cache(save_snapshot)
+            if cleanup is not None:
+                self._remove_unused(*cleanup)
+            return
 
     def watch_folder(self, interval: float = 30.0):
         """Rescans every `interval` seconds in a background thread, so songs added to the folder
@@ -291,7 +331,7 @@ class Library:
 
     # --- encoding --------------------------------------------------------------
 
-    def _served(self, path: Path, entry: dict, expected: set):
+    def _served(self, path: Path, entry: dict, expected: set, encoded_index: dict):
         """The track as served: the original or an encoded copy. While its copy for the current
         setting is being made, a copy from an earlier setting stands in, so the watch keeps the
         song meanwhile. None when there is no copy yet."""
@@ -307,7 +347,7 @@ class Library:
         if out not in self._queued:
             self._queue.append((path, out, self.encoder))
             self._queued.add(out)
-        older = self._older_copy(entry["hash"], out)
+        older = self._older_copy(entry["hash"], out, encoded_index)
         if older is None:
             return None
         expected.add(older)
@@ -316,12 +356,10 @@ class Library:
     def _copy(self, base, entry, f: Path, encoder_name: str):
         return {**base, "id": served_id(entry["hash"], encoder_name), "bytes": f.stat().st_size, "file": str(f)}
 
-    def _older_copy(self, digest: str, out: Path):
+    def _older_copy(self, digest: str, out: Path, encoded_index: dict):
         """A finished copy of this song made with another setting, or None."""
-        if not self.encoded_dir.is_dir():
-            return None
-        for f in sorted(self.encoded_dir.glob(f"{digest[:ID_LENGTH]}-*")):
-            if f != out and f.suffix in CONTENT_TYPES and f.is_file():
+        for f in encoded_index.get(digest[:ID_LENGTH], ()):
+            if f != out and f.is_file():
                 return f
         return None
 
@@ -351,52 +389,86 @@ class Library:
                 self._queued.discard(out)
                 self._last_scan = 0.0       # list the new copy on the next request
 
-    def _remove_unused(self, expected: set, known: set):
-        """Deletes encoded copies no song needs any more: songs removed from the music folder,
-        and copies made with an earlier setting. Copies of songs in folders that aren't offered
-        right now are kept."""
-        if not self.encoded_dir.is_dir():
-            return
-        current = self.encoder.name if self.encoder else None
-        for f in [*self.encoded_dir.glob("*.mp3"), *self.encoded_dir.glob("*.m4a")]:
-            if f in expected:
-                continue
-            short, _, name = f.stem.partition("-")
-            if name != current or short not in known:
-                f.unlink(missing_ok=True)
-        for d in self.encoded_dir.glob("tmp*"):      # left by an encode the server was stopped during
-            if d.is_dir():
-                shutil.rmtree(d, ignore_errors=True)
+    def _remove_unused(self, expected: set, known: set, current: str | None):
+        """Deletes encoded and art copies no song needs any more: songs removed from the music
+        folder, and copies made with an earlier setting. Copies of songs in folders that aren't
+        offered right now are kept when encoding is active."""
+        if self.encoded_dir.is_dir():
+            for f in [*self.encoded_dir.glob("*.mp3"), *self.encoded_dir.glob("*.m4a")]:
+                if f in expected:
+                    continue
+                short, _, name = f.stem.partition("-")
+                if current is None or name != current or short not in known:
+                    f.unlink(missing_ok=True)
+            for d in self.encoded_dir.glob("tmp*"):      # left by an encode the server was stopped during
+                if d.is_dir():
+                    shutil.rmtree(d, ignore_errors=True)
+        art_dir = self.cache_dir / "art"
+        if art_dir.is_dir():
+            for f in art_dir.glob("*.jpg"):
+                short = f.stem.partition("-")[0]
+                if short not in known:
+                    f.unlink(missing_ok=True)
 
     def wait_for_encoding(self, timeout: float = 60.0):
         """Blocks until the encoder is idle (for tests and the command line)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.refresh(force=True)
-            if not self._queue and self._active == 0:
+            with self._lock:
+                idle = not self._queue and self._active == 0
+            if idle:
                 self.refresh(force=True)
                 return
             time.sleep(0.05)
 
     # --- queries -----------------------------------------------------------------
 
-    def playlists(self) -> list:
+    def playlists_snapshot(self) -> tuple:
+        """Consistent (playlists, pending, failed) snapshot under the lock."""
         self.refresh()
-        return [{"id": pid, "name": p["name"], "trackCount": len(p["tracks"])}
-                for pid, p in self._playlists.items()]
+        with self._lock:
+            pls = [{"id": pid, "name": p["name"], "trackCount": len(p["tracks"])}
+                   for pid, p in self._playlists.items()]
+            return pls, self.pending, self.failed
+
+    def playlists(self) -> list:
+        return self.playlists_snapshot()[0]
 
     def tracks(self, pid: str):
         self.refresh()
-        p = self._playlists.get(pid)
-        if p is None:
+        with self._lock:
+            p = self._playlists.get(pid)
+            raw_tracks = list(p["tracks"]) if p is not None else None
+        if raw_tracks is None:
             return None
         keys = ("id", "title", "artist", "album", "durationSec", "bytes", "hash", "art")
-        return [{**{k: t[k] for k in keys}, "format": Path(t["file"]).suffix[1:].lower()} for t in p["tracks"]]
+        return [{**{k: t[k] for k in keys}, "format": Path(t["file"]).suffix[1:].lower()} for t in raw_tracks]
+
+    def tracks_page(self, pid: str, offset: int, limit: int):
+        """One page of tracks for the watch, slicing before copying dicts and reusing cached version."""
+        self.refresh()
+        with self._lock:
+            p = self._playlists.get(pid)
+            if p is None:
+                return None
+            total = len(p["tracks"])
+            version = p["version"]
+            sliced = p["tracks"][offset:offset + limit]
+        keys = ("id", "title", "artist", "album", "bytes", "art")
+        page = [{**{k: t[k] for k in keys}, "format": Path(t["file"]).suffix[1:].lower()} for t in sliced]
+        nxt = offset + limit if offset + limit < total else None
+        return {"id": pid, "tracks": page, "total": total, "next": nxt, "version": version}
 
     def track(self, tid: str):
         """The track entry, or None. "file" is what to serve, "path" the original."""
+        with self._lock:
+            hit = self._by_id.get(tid)
+        if hit is not None:
+            return hit
         self.refresh()
-        return self._by_id.get(tid)
+        with self._lock:
+            return self._by_id.get(tid)
 
     def art(self, tid: str, size=None):
         """Cover art for a track as (bytes, mime), optionally scaled to fit size x size (JPEG)."""

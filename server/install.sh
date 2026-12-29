@@ -49,22 +49,28 @@ if [[ ${1:-} == --with-flame && ! -x "$SERVER_DIR/tools/flame" ]]; then
 fi
 
 # 3. Config and secrets (outside the repository)
-mkdir -p "$CONF_DIR" "$LOG_DIR"
+mkdir -p "$LOG_DIR"
+(umask 077; mkdir -p "$CONF_DIR")
 chmod 700 "$CONF_DIR"
 if [[ ! -f "$CONF_DIR/server.toml" ]]; then
   cp "$SERVER_DIR/server.example.toml" "$CONF_DIR/server.toml"
   say "Created $CONF_DIR/server.toml"
 fi
 if [[ ! -f "$CONF_DIR/secrets.env" ]]; then
-  sed "s/^MINAMP_TOKEN=.*/MINAMP_TOKEN=$(openssl rand -hex 32)/" "$SERVER_DIR/secrets.env.example" > "$CONF_DIR/secrets.env"
+  (umask 077
+   sed "s/^MINAMP_TOKEN=.*/MINAMP_TOKEN=$(openssl rand -hex 32)/" "$SERVER_DIR/secrets.env.example" > "$CONF_DIR/secrets.env")
   chmod 600 "$CONF_DIR/secrets.env"
   say "Created $CONF_DIR/secrets.env with a new token. Set MINAMP_DOMAIN and CF_API_TOKEN in it, then run this again."
   exit 0
 fi
 chmod 600 "$CONF_DIR/secrets.env"
-(set -a; source "$CONF_DIR/secrets.env"
- [[ -n "${CF_API_TOKEN:-}" && -n "${MINAMP_DOMAIN:-}" && "$MINAMP_DOMAIN" != music.example.com ]]) \
-  || { print "Set MINAMP_DOMAIN and CF_API_TOKEN in $CONF_DIR/secrets.env first."; exit 1; }
+(
+  CF_API_TOKEN=""
+  MINAMP_DOMAIN=""
+  source "$SERVER_DIR/scripts/load-secrets.zsh"
+  load_secrets "$CONF_DIR/secrets.env" CF_API_TOKEN MINAMP_DOMAIN
+  [[ -n "$CF_API_TOKEN" && -n "$MINAMP_DOMAIN" && "$MINAMP_DOMAIN" != music.example.com ]]
+) || { print "Set MINAMP_DOMAIN and CF_API_TOKEN in $CONF_DIR/secrets.env first."; exit 1; }
 
 # 4. Music folder
 music_root=$("$SERVER_DIR/.venv/bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1])
@@ -75,8 +81,21 @@ mkdir -p "$music_root"
 mkdir -p "$AGENTS"
 for label in $LABELS; do
   name=${label#local.minamp.}
-  sed -e "s|__SERVER_DIR__|$SERVER_DIR|g" -e "s|__LOG_DIR__|$LOG_DIR|g" \
-    "$SERVER_DIR/launchd/$name.plist" > "$AGENTS/$label.plist"
+  "$SERVER_DIR/.venv/bin/python" -c 'import plistlib, sys
+src, dst, server_dir, log_dir = sys.argv[1:5]
+with open(src, "rb") as f:
+    data = plistlib.load(f)
+def sub(v):
+    if isinstance(v, str):
+        return v.replace("__SERVER_DIR__", server_dir).replace("__LOG_DIR__", log_dir)
+    if isinstance(v, list):
+        return [sub(x) for x in v]
+    if isinstance(v, dict):
+        return {k: sub(val) for k, val in v.items()}
+    return v
+with open(dst, "wb") as f:
+    plistlib.dump(sub(data), f)' \
+    "$SERVER_DIR/launchd/$name.plist" "$AGENTS/$label.plist" "$SERVER_DIR" "$LOG_DIR"
   launchctl bootout "gui/$UID/$label" 2>/dev/null || true
   launchctl bootstrap "gui/$UID" "$AGENTS/$label.plist"
   say "Started $label"

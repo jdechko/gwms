@@ -46,6 +46,7 @@ class MinAmpContent extends Media.ContentDelegate {
             next = Media.REPEAT_MODE_OFF;
         }
         Application.Storage.setValue("repeat", next);
+        (getContentIterator() as MinAmpIterator).setRepeat(next);
     }
 
     function onAdAction(adContext as Object) as Void {}
@@ -72,17 +73,23 @@ class MinAmpIterator extends Media.ContentIterator {
     private var _songs as Array<String> = [] as Array<String>;   // server track IDs on the watch
     private var _order as Array<Number> = [] as Array<Number>;
     private var _pos as Number = 0;
+    private var _shuffle as Boolean = false;
+    private var _repeat as Number = Media.REPEAT_MODE_OFF;
 
     function initialize() {
         ContentIterator.initialize();
+        _shuffle = Application.Storage.getValue("shuffle") == true;
+        var mode = Application.Storage.getValue("repeat");
+        _repeat = mode != null ? mode as Number : Media.REPEAT_MODE_OFF;
         var pid = Store.playingId();
         if (pid != null) {
             var ids = Store.playlistTracks(pid);
+            var haveMap = Store.haveSet();
             for (var i = 0; i < ids.size(); i++) {
-                if (Store.track(ids[i]) != null) { _songs.add(ids[i]); }
+                if (haveMap.hasKey(ids[i])) { _songs.add(ids[i]); }
             }
         }
-        buildOrder(shuffling(), -1);
+        buildOrder(_shuffle, -1);
         System.println("minamp: player opens " + pid + " with " + _songs.size() + " tracks");
     }
 
@@ -94,7 +101,7 @@ class MinAmpIterator extends Media.ContentIterator {
         }
         if (shuffle) {
             for (var i = _order.size() - 1; i > 0; i--) {
-                var j = (Math.rand() % (i + 1)).abs();
+                var j = (Math.rand() & 0x7fffffff) % (i + 1);
                 var t = _order[i];
                 _order[i] = _order[j];
                 _order[j] = t;
@@ -114,22 +121,22 @@ class MinAmpIterator extends Media.ContentIterator {
     }
 
     function setShuffle(on as Boolean) as Void {
+        _shuffle = on;
         buildOrder(on, _order.size() > 0 ? _order[_pos] : -1);
     }
 
-    private function repeat() as Number {
-        var mode = Application.Storage.getValue("repeat");
-        return mode != null ? mode as Number : Media.REPEAT_MODE_OFF;
+    function setRepeat(mode as Number) as Void {
+        _repeat = mode;
     }
 
     // Position one step (+1 or -1) from `pos`, or -1 past either end with repeat off.
     private function stepFrom(pos as Number, delta as Number) as Number {
         var n = _order.size();
         if (n == 0) { return -1; }
-        if (repeat() == Media.REPEAT_MODE_ONE) { return pos; }
+        if (_repeat == Media.REPEAT_MODE_ONE) { return pos; }
         var p = pos + delta;
         if (p >= 0 && p < n) { return p; }
-        if (repeat() == Media.REPEAT_MODE_ALL) { return (p + n) % n; }
+        if (_repeat == Media.REPEAT_MODE_ALL) { return (p + n) % n; }
         return -1;
     }
 
@@ -145,8 +152,8 @@ class MinAmpIterator extends Media.ContentIterator {
     function get() as Media.Content? { return contentAtPos(_pos); }
     function peekNext() as Media.Content? { return contentAtPos(stepFrom(_pos, 1)); }
     function peekPrevious() as Media.Content? { return contentAtPos(stepFrom(_pos, -1)); }
-    function shuffling() as Boolean { return Application.Storage.getValue("shuffle") == true; }
-    function repeatMode() as Media.RepeatMode? { return repeat() as Media.RepeatMode; }
+    function shuffling() as Boolean { return _shuffle; }
+    function repeatMode() as Media.RepeatMode? { return _repeat as Media.RepeatMode; }
 
     function next() as Media.Content? {
         var p = stepFrom(_pos, 1);

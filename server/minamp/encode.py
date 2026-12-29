@@ -21,10 +21,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import mutagen
-from mutagen.easyid3 import EasyID3
-from mutagen.easymp4 import EasyMP4
-
 SERVER_DIR = Path(__file__).resolve().parent.parent
 FLAME_BUILT = SERVER_DIR / "tools" / "flame"
 AFCONVERT = "/usr/bin/afconvert"
@@ -34,6 +30,7 @@ SEARCH_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]
 # Approximate average bitrate of each LAME VBR quality level, for the "already small enough" check.
 VBR_KBPS = {0: 245, 1: 225, 2: 190, 3: 175, 4: 165, 5: 130, 6: 115, 7: 100, 8: 85, 9: 65}
 TAGS = ("title", "artist", "album", "albumartist", "tracknumber", "discnumber", "genre", "date")
+_SECRET_ENVS = ("MINAMP_TOKEN", "MINAMP_WEB_PASSWORD", "CF_API_TOKEN")
 
 
 class EncodeError(Exception):
@@ -57,40 +54,53 @@ class Encoder:
         """Encodes src into dst and copies the tags. AAC goes straight through afconvert; for
         mp3, afconvert decodes to WAV and LAME or FLAME encodes."""
         dst.parent.mkdir(parents=True, exist_ok=True)
+        src_path = str(Path(src).resolve())
         with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
             out = Path(tmp) / ("out" + self.suffix)
             if self.suffix == ".m4a":
-                _run([self.binary, "-f", "m4af", "-d", "aac", *self.args, str(src), str(out)])
+                _run([self.binary, "-f", "m4af", "-d", "aac", *self.args, src_path, str(out)])
             else:
                 wav = Path(tmp) / "in.wav"
-                _run([AFCONVERT, "-f", "WAVE", "-d", "LEI16", str(src), str(wav)])
+                _run([AFCONVERT, "-f", "WAVE", "-d", "LEI16", src_path, str(wav)])
                 _run([self.binary, "--quiet", *self.args, str(wav), str(out)])
             copy_tags(src, out)
             out.replace(dst)
 
 
 def _run(cmd):
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    env = {k: v for k, v in os.environ.items() if k not in _SECRET_ENVS}
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if r.returncode != 0:
         raise EncodeError(f"{Path(cmd[0]).name} failed: {r.stderr.strip()[:200]}")
 
 
 def copy_tags(src: Path, dst: Path):
+    import mutagen
+    from mutagen.easyid3 import EasyID3
+    from mutagen.easymp4 import EasyMP4
+
     try:
-        tags = mutagen.File(src, easy=True).tags or {}
+        src_file = mutagen.File(src, easy=True)
+        tags = (src_file.tags or {}) if src_file else {}
     except Exception:
         tags = {}
     if dst.suffix.lower() == ".m4a":
         f = EasyMP4(dst)
         for key in TAGS:
             if key in tags and tags[key]:
-                f[key] = [str(v) for v in tags[key]]
+                try:
+                    f[key] = [str(v) for v in tags[key]]
+                except (KeyError, ValueError):
+                    pass
         f.save()
         return
     out = EasyID3()
     for key in TAGS:
         if key in tags and tags[key]:
-            out[key] = [str(v) for v in tags[key]]
+            try:
+                out[key] = [str(v) for v in tags[key]]
+            except (KeyError, ValueError):
+                pass
     out.save(dst)
 
 
