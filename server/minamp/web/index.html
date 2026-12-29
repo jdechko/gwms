@@ -3,20 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MinAmp">
 <title>MinAmp Server</title>
+<link rel="icon" type="image/png" href="/web/icon.png">
+<link rel="apple-touch-icon" href="/web/icon.png">
 <style>
   :root {
-    --bg: #f2f2f7; --card: #fff; --text: #1c1c1e; --muted: #6e6e73; --line: #d8d8dc;
-    --accent: #0a7cff; --good: #1f9d55; --bad: #d1242f; --warn-bg: #fff4d6;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #000; --card: #1c1c1e; --text: #f2f2f7; --muted: #98989f; --line: #38383a;
-      --accent: #3d9bff; --good: #33c26b; --bad: #ff5a5f; --warn-bg: #3a2f10;
-    }
+    /* Dark gray and electric blue */
+    --bg: #222325; --card: #313235; --text: #f2f2f4; --muted: #a9abb0; --line: #48494e;
+    --accent: #2fc4ff; --on-accent: #06121c; --good: #33c26b; --bad: #ff6b6f; --warn-bg: #463a14;
   }
   * { box-sizing: border-box; }
   body {
@@ -25,7 +22,8 @@
     padding: env(safe-area-inset-top) 0 calc(64px + env(safe-area-inset-bottom));
   }
   header { padding: 16px 16px 4px; display: flex; align-items: center; gap: 8px; }
-  header h1 { font-size: 28px; margin: 0; flex: 1; }
+  header h1 { font-size: 28px; margin: 0; flex: 1; color: var(--accent); }
+  header img { width: 36px; height: 36px; flex: none; border-radius: 8px; }
   .back { color: var(--accent); background: none; border: 0; font-size: 17px; padding: 0; }
   section { margin: 16px; }
   .label { color: var(--muted); font-size: 13px; text-transform: uppercase; margin: 0 4px 6px; }
@@ -40,7 +38,7 @@
   .note { color: var(--muted); font-size: 13px; margin: 6px 4px 0; }
   button.btn {
     font: inherit; border: 0; border-radius: 10px; padding: 10px 14px;
-    background: var(--accent); color: #fff; font-weight: 600;
+    background: var(--accent); color: var(--on-accent); font-weight: 600;
   }
   button.btn.secondary { background: var(--line); color: var(--text); }
   button.btn.small { padding: 6px 10px; font-size: 14px; }
@@ -59,7 +57,7 @@
     content: ""; position: absolute; width: 27px; height: 27px; left: 2px; top: 2px;
     background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.3);
   }
-  .switch input:checked + span { background: var(--good); }
+  .switch input:checked + span { background: var(--accent); }
   .switch input:checked + span::before { transform: translateX(20px); }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
   .on { background: var(--good); } .off { background: var(--line); }
@@ -85,6 +83,7 @@
 <body>
 <header>
   <button class="back hidden" id="back">‹ Playlists</button>
+  <img src="/web/icon.png" alt="">
   <h1 id="title">MinAmp</h1>
 </header>
 <div id="error" class="error hidden"></div>

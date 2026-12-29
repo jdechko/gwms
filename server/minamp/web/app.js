@@ -67,7 +67,7 @@ async function start() {
     $("nav").classList.remove("hidden");
     render();
     state.encoders = (await api("/web/api/encoders")).encoders;
-    if (state.tab === "server") render();
+    if (state.tab === "playlists" && !state.playlist) render();
   } catch (e) { showError(e); }
 }
 
@@ -105,6 +105,8 @@ function isPicked(name) {
 
 function renderPlaylists() {
   const s = state.status;
+  const encs = (state.encoders || []).filter((e) => e.available || e.value === s.encode);
+  const options = encs.map((e) => `<option value="${esc(e.value)}" ${e.value === s.encode ? "selected" : ""}>${esc(e.label)}</option>`).join("");
   const rows = s.folders.map((f, i) => `
     <div class="row">
       <div class="main link" data-open="${i}">
@@ -122,9 +124,23 @@ function renderPlaylists() {
       <div class="buttons"><button class="btn secondary" id="newpl">New Playlist</button></div>
     </section>
     <section>
+      <div class="label">Encoding</div>
+      <select id="encode" ${encs.length ? "" : "disabled"}>${options || `<option>${esc(s.encode)}</option>`}</select>
+      ${s.encodeError ? `<div class="note" style="color:var(--bad)">${esc(s.encodeError)}</div>` : ""}
+      <div class="note">Changing this copies every song to the watch again.</div>
+    </section>
+    <section>
       <div class="label">Watch</div>
       <div class="card"><div class="row"><div class="main">Last sync report</div><div class="sub">${reportText(s.watch)}</div></div></div>
     </section>`;
+  $("encode").onchange = async (ev) => {
+    try {
+      await api("/web/api/encode", { value: ev.target.value });
+      state.tracks = {};
+      showError(null);
+      await refreshStatus(); render();
+    } catch (e) { showError(e); render(); }
+  };
   $("newpl").onclick = async () => {
     const name = (prompt("Name for the new playlist:") || "").trim();
     if (!name) return;
@@ -300,8 +316,6 @@ async function renderPlaylist(name) {
 function renderServer() {
   const s = state.status;
   const agent = (a) => `<span class="dot ${a.running ? "on" : "off"}"></span>${a.running ? "Running" : a.loaded ? "Not running" : "Stopped"}`;
-  const encs = (state.encoders || []).filter((e) => e.available || e.value === s.encode);
-  const options = encs.map((e) => `<option value="${esc(e.value)}" ${e.value === s.encode ? "selected" : ""}>${esc(e.label)}</option>`).join("");
   $("view").innerHTML = `
     <section>
       <div class="label">Server</div>
@@ -312,12 +326,6 @@ function renderServer() {
       </div>
       <div class="buttons"><button class="btn secondary" id="restart">Restart Server</button></div>
       <div class="note">Start, stop and the music folder are in the menu bar app on the Mac.</div>
-    </section>
-    <section>
-      <div class="label">Encoding</div>
-      <select id="encode" ${encs.length ? "" : "disabled"}>${options || `<option>${esc(s.encode)}</option>`}</select>
-      ${s.encodeError ? `<div class="note" style="color:var(--bad)">${esc(s.encodeError)}</div>` : ""}
-      <div class="note">Changing this copies every song to the watch again.</div>
     </section>
     <section>
       <div class="label">Watch</div>
@@ -345,14 +353,6 @@ function renderServer() {
       box.scrollTop = box.scrollHeight;
       showError(null);
     } catch (e) { showError(e); }
-  };
-  $("encode").onchange = async (ev) => {
-    try {
-      await api("/web/api/encode", { value: ev.target.value });
-      state.tracks = {};
-      showError(null);
-      await refreshStatus(); render();
-    } catch (e) { showError(e); render(); }
   };
   $("logout").onclick = async () => {
     try { await api("/web/logout", {}); } catch (e) {}
