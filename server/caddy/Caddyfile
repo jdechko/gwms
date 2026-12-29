@@ -15,3 +15,6 @@
 	}
 	reverse_proxy 127.0.0.1:{$MINAMP_PORT:8765}
 }
+
+# Other sites on this Mac (for example the music downloader) keep their own files here.
+import {$HOME}/.config/minamp/sites/*.caddy
