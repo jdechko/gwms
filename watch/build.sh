@@ -5,7 +5,8 @@
 # token are built in as the settings' defaults. They come from your secrets file and go
 # only into gen/ and bin/, which git ignores.
 set -euo pipefail
-cd "${0:A:h}"
+here="${0:A:h}"     # resolved before the cd, so a relative path works
+cd "$here"
 secrets="${MINAMP_SECRETS:-$HOME/.config/minamp/secrets.env}"
 key="${MINAMP_DEVELOPER_KEY:-$HOME/.config/minamp/developer_key.der}"
 device="${DEVICE:-fr965}"
@@ -13,7 +14,7 @@ sdk="${CIQ_SDK:-$(ls -d "$HOME/Library/Application Support/Garmin/ConnectIQ/Sdks
 
 [[ -r $secrets ]] || { echo "missing $secrets (see server/secrets.env.example)" >&2; exit 1; }
 [[ -r $key ]] || { echo "missing developer key $key (see watch/README.md)" >&2; exit 1; }
-source "${0:A:h}/../server/scripts/load-secrets.zsh"
+source "$here/../server/scripts/load-secrets.zsh"
 load_secrets "$secrets" MINAMP_DOMAIN MINAMP_TOKEN MINAMP_WATCH_PLAYLISTS
 : "${MINAMP_DOMAIN:?set MINAMP_DOMAIN in $secrets}" "${MINAMP_TOKEN:?set MINAMP_TOKEN in $secrets}"
 playlists="${MINAMP_WATCH_PLAYLISTS:-}"
