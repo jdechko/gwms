@@ -47,8 +47,9 @@ function showLogin() {
     <section>
       <div class="label">Sign in</div>
       <form id="login" class="card" style="padding:14px">
-        <!-- Off screen, not hidden: password managers need a username to save the password. -->
-        <input type="text" name="username" autocomplete="username" value="MinAmp" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px">
+        <div class="label">User name</div>
+        <input type="text" name="username" id="username" autocomplete="username" value="MinAmp" readonly style="margin-bottom:10px">
+        <div class="label">Password</div>
         <input type="password" name="password" id="password" autocomplete="current-password" placeholder="Web password">
         <div class="buttons"><button class="btn" type="submit">Sign In</button></div>
       </form>
@@ -368,6 +369,17 @@ function renderServer() {
       <pre id="logbox" class="hidden" style="margin:8px 0 0;padding:10px;background:var(--card,#111);border:1px solid var(--line);border-radius:10px;font-size:11px;line-height:1.4;max-height:60vh;overflow:auto;white-space:pre-wrap;word-break:break-all"></pre>
     </section>
     <section>
+      <div class="label">Change password</div>
+      <form id="pwform" class="card" style="padding:14px">
+        <div class="label">User name</div>
+        <input type="text" name="username" autocomplete="username" value="MinAmp" readonly style="margin-bottom:10px">
+        <input type="password" id="curpw" autocomplete="current-password" placeholder="Current password" required style="margin-bottom:10px">
+        <input type="password" id="newpw" autocomplete="new-password" placeholder="New password (8 or more characters)" minlength="8" maxlength="128" required>
+        <div class="buttons"><button class="btn" type="submit">Change Password</button></div>
+        <div class="note">Signs out your other devices.</div>
+      </form>
+    </section>
+    <section>
       <div class="buttons"><button class="btn secondary" id="logout">Sign Out</button></div>
     </section>`;
   $("restart").onclick = async () => {
@@ -384,6 +396,15 @@ function renderServer() {
       box.scrollTop = box.scrollHeight;
       showError(null);
     } catch (e) { showError(e); }
+  };
+  $("pwform").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await api("/web/api/password", { current: $("curpw").value, new: $("newpw").value });
+      showError(null);
+      $("pwform").reset();
+      alert("Password changed.");
+    } catch (e) { showError(e); window.scrollTo(0, 0); }
   };
   $("logout").onclick = async () => {
     try { await api("/web/logout", {}); } catch (e) {}

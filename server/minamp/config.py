@@ -35,6 +35,7 @@ class Config:
     flame_path: str = ""
     lame_path: str = ""
     playlists: list | None = None   # folder names offered to the watch; None offers every folder
+    secrets_path: Path | None = None    # secrets.env, set by the server so the web password can change
 
 
 def _path(value) -> Path:

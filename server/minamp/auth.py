@@ -30,6 +30,11 @@ class Guard:
         self._lock = threading.Lock()
         self._pruned = clock()
 
+    def set_token(self, token: str):
+        """Changes the secret without forgetting who is locked out."""
+        with self._lock:
+            self._token = token.encode("utf-8")
+
     def check(self, authorization: str, client: str) -> str:
         """Returns "ok", "bad" (wrong or missing token) or "blocked" (too many failures)."""
         now = self._clock()

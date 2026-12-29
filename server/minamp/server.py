@@ -29,6 +29,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import config as config_mod
+from . import secrets_file
 from . import encode, web
 from .auth import Guard
 from .library import CONTENT_TYPES, Library
@@ -149,7 +150,7 @@ def save_state(path: Path, data: dict):
 
 def make_handler(cfg, library: Library, guard: Guard, cfg_path=None):
     cfg_path = cfg_path or config_mod.DEFAULT_PATH
-    web_auth = web.WebAuth(cfg.web_password)
+    web_auth = web.WebAuth(cfg.web_password, secrets=cfg.secrets_path)
     state_parts = StateParts()
     reloader = Reloader(cfg_path, library)
 
@@ -377,6 +378,7 @@ def main(argv=None):
     except config_mod.ConfigError as e:
         sys.exit(f"minamp: {e}")
     setup_logging(cfg.log_dir)
+    cfg.secrets_path = secrets_file.default_path()
     try:
         encoder = encode.resolve(cfg.encode, cfg.flame_path, cfg.lame_path)
     except encode.EncodeError as e:

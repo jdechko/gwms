@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from minamp import web
+from minamp import secrets_file
 from minamp.config import Config
 from minamp.library import Library
 from minamp.server import make_server
@@ -66,6 +67,49 @@ class WebTest(unittest.TestCase):
         r, _ = self.request("POST", "/web/login", {"password": password})
         cookie = r.getheader("Set-Cookie") or ""
         return r.status, cookie.split(";")[0]
+
+
+class PasswordTest(WebTest):
+
+    def setUp(self):
+        super().setUp()
+        self.secrets = self.tmp / "secrets.env"
+        self.secrets.write_text(f'MINAMP_TOKEN={TOKEN}\nexport MINAMP_WEB_PASSWORD="{PASSWORD}"  # phone\n')
+        self.cfg.secrets_path = self.secrets
+        self.server.shutdown()
+        self.server.server_close()
+        self.server = make_server(self.cfg, Library(self.cfg.music_root, self.cfg.cache_dir, min_interval=0),
+                                  cfg_path=self.cfg_path)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def change(self, current, new, cookie):
+        return self.request("POST", "/web/api/password", {"current": current, "new": new}, cookie=cookie)[0]
+
+    def test_change_keeps_this_phone_and_signs_out_the_old_password(self):
+        _, old = self.login()
+        r = self.change(PASSWORD, "a new # pass word", old)
+        self.assertEqual(r.status, 200)
+        new = r.getheader("Set-Cookie").split(";")[0]
+        self.assertEqual(self.request("GET", "/web/api/status", cookie=old)[0].status, 401)
+        self.assertEqual(self.request("GET", "/web/api/status", cookie=new)[0].status, 200)
+        self.assertEqual(self.login()[0], 401)
+        self.assertEqual(self.login("a new # pass word")[0], 200)
+        self.assertEqual(secrets_file.read_password(self.secrets), "a new # pass word")
+        self.assertIn(f"MINAMP_TOKEN={TOKEN}\n", self.secrets.read_text())
+        self.assertEqual(self.secrets.stat().st_mode & 0o777, 0o600)
+
+    def test_bad_requests_change_nothing(self):
+        _, cookie = self.login()
+        before = self.secrets.read_text()
+        for current, new in (("wrong one", "long enough"), (PASSWORD, "short"), (PASSWORD, "has ' quote"),
+                             (PASSWORD, "two\nlines here")):
+            self.assertEqual(self.change(current, new, cookie).status, 400)
+        self.assertEqual(self.secrets.read_text(), before)
+
+    def test_a_change_made_on_the_mac_is_picked_up(self):
+        secrets_file.write_password(self.secrets, "set from the mac")
+        self.assertEqual(self.login("set from the mac")[0], 200)
 
 
 class SignInTest(WebTest):

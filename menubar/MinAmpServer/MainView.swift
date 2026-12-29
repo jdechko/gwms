@@ -55,6 +55,7 @@ struct MainView: View {
 
 struct ServerView: View {
     let model: Model
+    @State private var changingPassword = false
 
     var body: some View {
         Form {
@@ -80,6 +81,10 @@ struct ServerView: View {
                     Button("Choose Folder…") { chooseFolder(current: s.musicRoot) }
                         .disabled(model.busy)
                 }
+                Section("Phone page") {
+                    LabeledContent("User name") { Text("MinAmp").textSelection(.enabled) }
+                    Button("Change Password…") { changingPassword = true }
+                }
                 Section("App") {
                     LaunchAtLogin()
                 }
@@ -91,6 +96,7 @@ struct ServerView: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $changingPassword) { ChangePassword(model: model) }
     }
 
     private func chooseFolder(current: String) {
@@ -102,6 +108,51 @@ struct ServerView: View {
         panel.prompt = "Use Folder"
         if panel.runModal() == .OK, let url = panel.url {
             Task { await model.setFolder(url.path) }
+        }
+    }
+}
+
+/// A new password for the phone page. The current one isn't asked for, so this also recovers a forgotten one.
+struct ChangePassword: View {
+    let model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var again = ""
+    @State private var error: String?
+    @State private var saving = false
+
+    var body: some View {
+        Form {
+            Section {
+                SecureField("New password", text: $password)
+                SecureField("Type it again", text: $again)
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                }
+            } header: {
+                Text("Change phone page password")
+            } footer: {
+                Text("8 or more characters. Signs out every phone.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 360)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Change") {
+                    saving = true
+                    Task {
+                        error = await model.setWebPassword(password)
+                        saving = false
+                        if error == nil { dismiss() }
+                    }
+                }
+                .disabled(saving || password.count < 8 || password != again)
+            }
         }
     }
 }

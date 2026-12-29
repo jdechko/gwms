@@ -7,6 +7,7 @@ A small macOS app for the Mac that runs MinAmp Server. It lives in the menu bar 
 - make playlists and pick which ones the watch gets (each folder in the music folder is a playlist)
 - open a playlist's folder in Finder from its right-click menu
 - turn on launch at login
+- change the phone page's password (Server page); the user name is `MinAmp`
 - add MP3 and M4A files to a playlist with **Add Songs…** or by dropping them on its page
 - run the drift check, and copy songs you own from the Music app into a playlist's folder
 - see each song's state: in Apple Music, in the folder, on the watch (from the watch's last sync report)

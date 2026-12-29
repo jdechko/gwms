@@ -96,6 +96,8 @@ The server applies a change to `encode`, `music_root` or `playlists` in `server.
 
 ### Phone page
 
+Sign in with the user name `MinAmp` and your web password. Change the password on the page's Server tab, or in the menu bar app if you've forgotten it. A change signs out your other devices.
+
 `https://<MINAMP_DOMAIN>/` is a phone-sized version of the menu bar app, on your home Wi-Fi. It has playlist switches, New Playlist, Add Songs (uploads MP3 and M4A files from the phone, up to 300 MB each), the per-song table, Check Drift, Get from Music, the encoding setting, and Restart.
 
 - Set `MINAMP_WEB_PASSWORD` in `secrets.env` (at least 8 characters, separate from the watch's token), then restart the server. Without it the page is off.

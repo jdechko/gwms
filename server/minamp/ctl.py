@@ -28,6 +28,7 @@ import tomllib
 from pathlib import Path
 
 from . import config as config_mod
+from . import secrets_file
 from . import drift, encode
 from .library import (CONTENT_TYPES, MAIN_PLAYLIST_ID, file_hash, music_folders, playlist_id, read_tags,
                       served_id)
@@ -205,6 +206,16 @@ def set_encode(cfg_path: Path, value: str) -> dict:
         raise CtlError(str(e))
     set_toml(cfg_path, "encode", value)
     return {"encode": value, "encoder": enc.name if enc else None}
+
+
+def set_web_password(value: str) -> dict:
+    """Saves a new password for the phone page; a running server picks it up by itself."""
+    path = secrets_file.default_path()
+    try:
+        secrets_file.write_password(path, value)
+    except ValueError as e:
+        raise CtlError(str(e))
+    return {"saved": True}
 
 
 def _existing_name(name: str) -> str:
@@ -544,6 +555,7 @@ def main(argv=None):
     sp.add_argument("--all", action="store_true")
     sub.add_parser("set-encode").add_argument("value")
     sub.add_parser("new-playlist").add_argument("name")
+    sub.add_parser("set-web-password", help="reads the password from stdin")
     af = sub.add_parser("add-files")
     af.add_argument("name")
     af.add_argument("paths", nargs="+")
@@ -572,6 +584,9 @@ def main(argv=None):
             out = set_folder(args.config, args.path)
         elif args.cmd == "set-playlists":
             out = set_playlists(args.config, args.names, args.all)
+        elif args.cmd == "set-web-password":
+            # From stdin: arguments are visible to every process on the Mac.
+            out = set_web_password(sys.stdin.readline().rstrip("\n"))
         elif args.cmd == "new-playlist":
             out = new_playlist(args.config, args.name)
         elif args.cmd == "add-files":

@@ -44,7 +44,8 @@ enum Ctl {
         try await run(type, args)
     }
 
-    static func run<T: Decodable>(_ type: T.Type, _ args: [String]) async throws -> T {
+    /// `input` goes to the tool's standard input, for values that mustn't show in its arguments.
+    static func run<T: Decodable>(_ type: T.Type, _ args: [String], input: String? = nil) async throws -> T {
         guard let dir = serverDir else {
             throw Failure(message: "MinAmp Server isn't installed: run server/install.sh first.")
         }
@@ -60,6 +61,8 @@ enum Ctl {
                     let err = Pipe()
                     p.standardOutput = out
                     p.standardError = err
+                    let stdin = input.map { _ in Pipe() }
+                    if let stdin { p.standardInput = stdin }
                     guard box.set(p) else {
                         cont.resume(throwing: CancellationError())
                         return
@@ -69,6 +72,11 @@ enum Ctl {
                     } catch {
                         cont.resume(throwing: Failure(message: "Couldn't run \(tool.path): \(error.localizedDescription)"))
                         return
+                    }
+                    if let stdin, let input {
+                        // Short enough to fit the pipe's buffer, so this can't block.
+                        try? stdin.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8))
+                        try? stdin.fileHandleForWriting.close()
                     }
                     var errBytes = Data()
                     let group = DispatchGroup()

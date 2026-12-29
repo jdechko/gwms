@@ -110,6 +110,16 @@ final class Model {
     func server(_ action: String) async { await perform("server", action) }
     func newPlaylist(_ name: String) async { await perform("new-playlist", "--", name) }
     func setFolder(_ path: String) async { await perform("set-folder", "--", path) }
+    /// Returns why the password couldn't be saved, or nil.
+    func setWebPassword(_ password: String) async -> String? {
+        do {
+            _ = try await Ctl.run(Ignored.self, ["set-web-password"], input: password)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func setEncode(_ value: String) async { await perform("set-encode", "--", value) }
 
     func setPicked(_ name: String, _ on: Bool) async {

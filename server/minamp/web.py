@@ -24,6 +24,7 @@ import mutagen
 
 from . import config as config_mod
 from . import ctl
+from . import secrets_file
 from .library import CONTENT_TYPES
 from .auth import Guard
 
@@ -38,14 +39,39 @@ MIN_FREE = 1 << 30          # an upload must leave at least 1 GB free on the Mac
 
 
 class WebAuth:
-    def __init__(self, password: str, clock=time.time):
+    def __init__(self, password: str, clock=time.time, secrets: Path | None = None):
+        self.guard = Guard(os.urandom(32).hex())
+        self._clock = clock
+        self.secrets = secrets          # secrets.env, watched for a new password; None: fixed
+        self._mtime = self._stat()
+        self._use(password)
+
+    def _use(self, password: str):
         self.enabled = bool(password)
         # Stateless KDF: survives restarts and invalidates all cookies if the password changes,
         # while making offline cracking from a leaked cookie far more expensive.
         self._key = hashlib.scrypt(password.encode("utf-8"), salt=b"minamp-web-session", n=1 << 14, r=8, p=1) \
             if self.enabled else b""
-        self.guard = Guard(password or os.urandom(32).hex())
-        self._clock = clock
+        self.guard.set_token(password or os.urandom(32).hex())
+
+    def _stat(self):
+        try:
+            return self.secrets.stat().st_mtime_ns if self.secrets else None
+        except OSError:
+            return None
+
+    def reload(self):
+        """Picks up a password changed in secrets.env, by this page or the menu bar app."""
+        mtime = self._stat()
+        if mtime is None or mtime == self._mtime:
+            return
+        self._mtime = mtime
+        try:
+            password = secrets_file.read_password(self.secrets)
+        except (OSError, ValueError):
+            return
+        if not password or len(password) >= config_mod.MIN_WEB_PASSWORD_LENGTH:
+            self._use(password)
 
     def _sign(self, expires: int) -> str:
         return hmac.new(self._key, str(expires).encode(), hashlib.sha256).hexdigest()
@@ -111,6 +137,7 @@ def handle(h, cfg_path: Path, auth: WebAuth):
     def reply(status, obj, extra=None):
         h._send(status, json.dumps(obj).encode("utf-8"), "application/json", {**secure_headers, **(extra or {})})
 
+    auth.reload()
     if not auth.enabled:
         return reply(503, {"error": f"Set {config_mod.WEB_PASSWORD_ENV} in secrets.env to use this page."})
 
@@ -163,6 +190,24 @@ def handle(h, cfg_path: Path, auth: WebAuth):
 
     if not auth.valid(h.headers.get("Cookie", "")):
         return reply(401, {"error": "signed out"})
+
+    if path == "/web/api/password" and h.command == "POST":
+        # The current password is asked again, and wrong ones count toward the lockout.
+        result = auth.login(str(body.get("current", "")), h._client())
+        if result == "blocked":
+            return reply(429, {"error": "Too many wrong passwords; wait 10 minutes."})
+        if result != "ok":
+            return reply(400, {"error": "Current password is wrong."})     # 401 would sign the page out
+        if not auth.secrets:
+            return reply(400, {"error": "The password can't be changed here."})
+        try:
+            secrets_file.write_password(auth.secrets, str(body.get("new", "")))
+        except (OSError, ValueError) as e:
+            return reply(400, {"error": str(e)})
+        auth.reload()
+        cookie = (f"{COOKIE}={auth.new_cookie()}; Max-Age={SESSION_SEC}; Path=/; "
+                  "HttpOnly; Secure; SameSite=Strict")
+        return reply(200, {"ok": True}, {"Set-Cookie": cookie})
 
     try:
         cfg = config_mod.load(cfg_path, require_token=False)
