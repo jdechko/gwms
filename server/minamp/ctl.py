@@ -327,6 +327,14 @@ def _watch_state(cfg) -> dict | None:
         return None
 
 
+def _encoding(cfg) -> int:
+    """Songs the server still has to encode, as it last reported."""
+    try:
+        return int(json.loads((cfg.cache_dir / "progress.json").read_text())["encoding"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def status(cfg) -> dict:
     enc, err = _resolve(cfg)
     picked = None if cfg.playlists is None else {n.casefold() for n in cfg.playlists}
@@ -337,8 +345,9 @@ def status(cfg) -> dict:
         folders.append({"name": f["name"], "main": f["main"], "tracks": f["tracks"],
                         "offered": picked is None or f["name"].casefold() in picked,
                         "onWatch": len(on_watch.get(f["id"], []))})
+    server = agent_state(AGENTS["server"])
     return {
-        "server": agent_state(AGENTS["server"]),
+        "server": server,
         "caddy": agent_state(AGENTS["caddy"]),
         "musicRoot": str(cfg.music_root),
         "musicRootExists": cfg.music_root.is_dir(),
@@ -346,6 +355,7 @@ def status(cfg) -> dict:
         "encode": cfg.encode,
         "encoder": enc.name if enc else None,
         "encodeError": err,
+        "encoding": _encoding(cfg) if server["running"] else 0,
         "folders": folders,
         "watch": None if watch is None else {k: watch.get(k) for k in ("syncedAt", "receivedAt", "result")},
         "logFile": str(cfg.log_dir / "server.log"),

@@ -136,6 +136,7 @@ struct Status: Decodable {
     let encode: String
     let encoder: String?
     let encodeError: String?
+    let encoding: Int?
     let folders: [Folder]
     let watch: WatchReport?
 }

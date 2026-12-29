@@ -7,6 +7,7 @@ struct PlaylistsView: View {
     @State private var results: [String: Result<Drift, Error>] = [:]
     @State private var naming = false
     @State private var newName = ""
+    @State private var newEncode: String?
 
     var body: some View {
         Form {
@@ -45,7 +46,7 @@ struct PlaylistsView: View {
                 Section {
                     Picker("Encoding", selection: Binding(
                         get: { status.encode },
-                        set: { value in Task { await model.setEncode(value) } })) {
+                        set: { value in if value != status.encode { newEncode = value } })) {
                         ForEach(model.encoders.filter { $0.available || $0.value == status.encode }) { e in
                             Text(e.label).tag(e.value)
                         }
@@ -60,8 +61,10 @@ struct PlaylistsView: View {
                 } header: {
                     Text("Encoding")
                 } footer: {
-                    Text("Changing this copies every song to the watch again.")
-                        .foregroundStyle(.secondary)
+                    if let n = status.encoding, n > 0 {
+                        Text("\(n) \(n == 1 ? "song" : "songs") still encoding")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             Section {
@@ -87,6 +90,15 @@ struct PlaylistsView: View {
             }
         }
         .formStyle(.grouped)
+        .alert("Change encoding?", isPresented: Binding(
+            get: { newEncode != nil },
+            set: { if !$0 { newEncode = nil } }),
+            presenting: newEncode) { value in
+            Button("Change") { Task { await model.setEncode(value) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Every song is copied to the watch again.")
+        }
         .alert("New Playlist", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Create") {

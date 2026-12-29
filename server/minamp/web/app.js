@@ -47,7 +47,9 @@ function showLogin() {
     <section>
       <div class="label">Sign in</div>
       <form id="login" class="card" style="padding:14px">
-        <input type="password" id="password" autocomplete="current-password" placeholder="Web password">
+        <!-- Off screen, not hidden: password managers need a username to save the password. -->
+        <input type="text" name="username" autocomplete="username" value="MinAmp" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px">
+        <input type="password" name="password" id="password" autocomplete="current-password" placeholder="Web password">
         <div class="buttons"><button class="btn" type="submit">Sign In</button></div>
       </form>
     </section>`;
@@ -135,13 +137,14 @@ function renderPlaylists() {
       <div class="label">Encoding</div>
       <select id="encode" ${encs.length ? "" : "disabled"}>${options || `<option>${esc(s.encode)}</option>`}</select>
       ${s.encodeError ? `<div class="note" style="color:var(--bad)">${esc(s.encodeError)}</div>` : ""}
-      <div class="note">Changing this copies every song to the watch again.</div>
+      ${s.encoding ? `<div class="note">${s.encoding} ${s.encoding === 1 ? "song" : "songs"} still encoding</div>` : ""}
     </section>
     <section>
       <div class="label">Watch</div>
       <div class="card"><div class="row"><div class="main">Last sync report</div><div class="sub">${reportText(s.watch)}</div></div></div>
     </section>`;
   $("encode").onchange = async (ev) => {
+    if (!confirm("Change encoding? Every song is copied to the watch again.")) { ev.target.value = s.encode; return; }
     try {
       await api("/web/api/encode", { value: ev.target.value });
       state.tracks = {};
@@ -396,4 +399,12 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = async () => {
   render();
 });
 $("back").onclick = () => { state.playlist = null; render(); };
+// Keeps the "still encoding" count current while the Playlists screen is showing.
+setInterval(async () => {
+  const onList = () => state.tab === "playlists" && !state.playlist && !$("nav").classList.contains("hidden");
+  if (document.hidden || !onList()) return;
+  const before = state.status.encoding;
+  try { await refreshStatus(); } catch (e) { return; }
+  if (onList() && state.status.encoding !== before) render();
+}, 4000);
 start();

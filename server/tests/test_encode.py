@@ -231,6 +231,11 @@ class LibraryEncodeTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(len(list((self.cache / "encoded").glob("*.mp3"))), 2)
 
+    def test_progress_file_counts_down(self):
+        lib = Library(self.root, self.cache, min_interval=0, encoder=CopyEncoder())
+        lib.wait_for_encoding()
+        self.assertEqual((self.cache / "progress.json").read_text(), '{"encoding": 0}')
+
     def test_turning_a_playlist_off_keeps_its_copies(self):
         sub = self.root / "Run"
         sub.mkdir()

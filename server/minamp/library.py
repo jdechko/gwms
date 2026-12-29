@@ -154,6 +154,7 @@ class Library:
         self._active = 0                    # encoder threads running
         self.pending = 0                    # songs not listed yet: waiting for their first copy
         self.failed = 0                     # songs served as the original because encoding failed
+        self._progress = None               # the count last written to progress.json
         self.cache_dir = Path(cache_dir)
         self.cache_file = self.cache_dir / "library.json"
         self.min_interval = min_interval
@@ -298,20 +299,28 @@ class Library:
                     cleanup = (expected, known, self.encoder.name if self.encoder else None)
 
             # 3. Without the lock: persist cache and prune unused files.
+            self._save_progress()
             if save_snapshot is not None:
                 self._save_cache(save_snapshot)
             if cleanup is not None:
                 self._remove_unused(*cleanup)
             return
 
-    def watch_folder(self, interval: float = 30.0):
+    def watch_folder(self, interval: float = 30.0, check=None):
         """Rescans every `interval` seconds in a background thread, so songs added to the folder
-        are encoded right away rather than when the watch next asks for them."""
+        are encoded right away rather than when the watch next asks for them.
+
+        `check` applies changed settings. It runs every couple of seconds, so a change made in
+        the menu bar app starts encoding without waiting for a request."""
         def loop():
             while True:
-                time.sleep(interval)
+                time.sleep(min(2.0, interval))
                 try:
-                    self.refresh()
+                    if check:
+                        check()
+                    # _last_scan is 0 after a settings change or a finished encode.
+                    if time.monotonic() - self._last_scan >= interval:
+                        self.refresh()
                 except Exception:
                     log.exception("background scan failed")
         threading.Thread(target=loop, name="folder-scan", daemon=True).start()
@@ -388,6 +397,22 @@ class Library:
             with self._lock:
                 self._queued.discard(out)
                 self._last_scan = 0.0       # list the new copy on the next request
+            self._save_progress()
+
+    def _save_progress(self):
+        """Writes how many songs are waiting to be encoded, for the apps (ctl.status)."""
+        with self._lock:
+            count = len(self._queued)
+            if count == self._progress:
+                return
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                tmp = self.cache_dir / ".progress.tmp"
+                tmp.write_text(json.dumps({"encoding": count}))
+                tmp.replace(self.cache_dir / "progress.json")
+                self._progress = count
+            except OSError as e:
+                log.warning("can't save encoding progress: %s", e.strerror or e)
 
     def _remove_unused(self, expected: set, known: set, current: str | None):
         """Deletes encoded and art copies no song needs any more: songs removed from the music
