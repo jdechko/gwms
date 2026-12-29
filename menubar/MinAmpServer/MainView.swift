@@ -80,27 +80,6 @@ struct ServerView: View {
                     Button("Choose Folder…") { chooseFolder(current: s.musicRoot) }
                         .disabled(model.busy)
                 }
-                Section {
-                    Picker("Encoding", selection: Binding(
-                        get: { s.encode },
-                        set: { value in Task { await model.setEncode(value) } })) {
-                        ForEach(model.encoders.filter { $0.available || $0.value == s.encode }) { e in
-                            Text(e.label).tag(e.value)
-                        }
-                        if !model.encoders.contains(where: { $0.value == s.encode }) {
-                            Text(s.encode).tag(s.encode)
-                        }
-                    }
-                    .disabled(model.busy || model.encoders.isEmpty)
-                    if let err = s.encodeError {
-                        Text(err).foregroundStyle(.red)
-                    }
-                } header: {
-                    Text("Encoding")
-                } footer: {
-                    Text("Changing this copies every song to the watch again.")
-                        .foregroundStyle(.secondary)
-                }
                 Section("App") {
                     LaunchAtLogin()
                 }

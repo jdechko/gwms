@@ -41,6 +41,29 @@ struct PlaylistsView: View {
                     Text("Couldn't read Apple Music: \(err)").foregroundStyle(.red)
                 }
             }
+            if let status = model.status {
+                Section {
+                    Picker("Encoding", selection: Binding(
+                        get: { status.encode },
+                        set: { value in Task { await model.setEncode(value) } })) {
+                        ForEach(model.encoders.filter { $0.available || $0.value == status.encode }) { e in
+                            Text(e.label).tag(e.value)
+                        }
+                        if !model.encoders.contains(where: { $0.value == status.encode }) {
+                            Text(status.encode).tag(status.encode)
+                        }
+                    }
+                    .disabled(model.busy || model.encoders.isEmpty)
+                    if let err = status.encodeError {
+                        Text(err).foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("Encoding")
+                } footer: {
+                    Text("Changing this copies every song to the watch again.")
+                        .foregroundStyle(.secondary)
+                }
+            }
             Section {
                 Button(checking ? "Checking…" : "Check All for Drift") { Task { await checkAll() } }
                     .disabled(checking || pickedMusic.isEmpty)
